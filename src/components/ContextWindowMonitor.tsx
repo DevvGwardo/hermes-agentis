@@ -92,7 +92,7 @@ export function ContextWindowMonitor({
             title="Fetch latest model specs and provider usage"
             className="h-7 px-2.5 rounded-lg border border-white/12 bg-white/[0.04] hover:bg-white/[0.09] text-[11px] font-medium text-zinc-200 hover:text-white inline-flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
           >
-            <RefreshCw className={`w-3 h-3 ${refreshing ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-3 h-3 ${refreshing ? 'motion-safe:animate-spin motion-safe-only' : ''}`} />
             <span>{refreshing ? 'Syncing…' : 'Fetch info'}</span>
           </button>
 

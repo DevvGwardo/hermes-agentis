@@ -346,7 +346,7 @@ export function JevRecallMonitor({
             title="Run TypeSafe Jev System One decision evaluation on active session"
             className="h-7 px-2.5 rounded-lg border border-white/12 bg-white/[0.04] hover:bg-white/[0.09] text-[11px] font-medium text-zinc-200 hover:text-white inline-flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
           >
-            <RefreshCw className={`w-3 h-3 ${evaluating ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-3 h-3 ${evaluating ? 'motion-safe:animate-spin motion-safe-only' : ''}`} />
             <span>{evaluating ? 'Scoring…' : 'Evaluate'}</span>
           </button>
 
