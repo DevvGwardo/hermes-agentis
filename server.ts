@@ -66,6 +66,23 @@ import {
   summarizePreservedCategories,
   type UpdateStepResult,
 } from "./src/utils/settingsSnapshot.ts";
+import {
+  JEV_CONTEXT_LIMITS,
+  analyzeSessionEntries,
+  buildCalibratedBaselineEvaluation,
+  buildTypeSafeJevRequestPayload,
+  parseTypeSafeJevResponse,
+  type UniichatRetrievalMode,
+} from "./src/utils/jevRecallEngine.ts";
+import {
+  VERIFIED_MODEL_SPECS,
+  extractProviderTokenUsage,
+  parseExternalModelCatalog,
+  resolveModelInfoSpec,
+  type ModelInfoResponse,
+  type ModelInfoSpec,
+  type ProviderTokenUsage,
+} from "./src/utils/modelContextEngine.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -77,6 +94,106 @@ const preferencesStore = createPreferencesVaultStore(
 );
 let cachedUpstreamRelease: { info: UpstreamReleaseInfo; fetchedAt: number } | null = null;
 const UPSTREAM_CACHE_TTL_MS = 30_000;
+
+const lastUsageByChannel = new Map<string, ProviderTokenUsage>();
+let cachedLiveModelCatalog: { specs: ModelInfoSpec[]; fetchedAt: number } | null = null;
+const LIVE_MODEL_CATALOG_TTL_MS = 30 * 60 * 1000;
+
+async function fetchLiveModelCatalog(forceRefresh = false): Promise<{
+  specs: ModelInfoSpec[];
+  liveFetched: boolean;
+}> {
+  const now = Date.now();
+  if (
+    !forceRefresh &&
+    cachedLiveModelCatalog &&
+    now - cachedLiveModelCatalog.fetchedAt < LIVE_MODEL_CATALOG_TTL_MS
+  ) {
+    return { specs: cachedLiveModelCatalog.specs, liveFetched: true };
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2600);
+  try {
+    const res = await fetch("https://openrouter.ai/api/v1/models", {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (res.ok) {
+      const json = await res.json().catch(() => null);
+      const specs = parseExternalModelCatalog(json, "openrouter-live", now);
+      if (specs.length > 0) {
+        cachedLiveModelCatalog = { specs, fetchedAt: now };
+        return { specs, liveFetched: true };
+      }
+    }
+  } catch {
+    clearTimeout(timer);
+  }
+  if (cachedLiveModelCatalog) {
+    return { specs: cachedLiveModelCatalog.specs, liveFetched: true };
+  }
+  return { specs: [], liveFetched: false };
+}
+
+function readHermesLocalModelConfig(): {
+  modelId?: string;
+  contextWindow?: number;
+  compactionThresholdRatio: number;
+} {
+  const hermesHomeRoot = process.env.HERMES_HOME_ROOT || path.join(os.homedir(), ".hermes");
+  const configPath = path.join(hermesHomeRoot, "config.yaml");
+  let compactionThresholdRatio = 0.8;
+  let contextWindow: number | undefined;
+  let modelId: string | undefined;
+  try {
+    if (fs.existsSync(configPath)) {
+      const raw = fs.readFileSync(configPath, "utf8");
+      const ctxMatch = raw.match(/^\s*(?:context_length|context_window|max_context_tokens)\s*:\s*(\d+)/m);
+      if (ctxMatch) {
+        const parsed = Number(ctxMatch[1]);
+        if (Number.isFinite(parsed) && parsed >= 1024) contextWindow = parsed;
+      }
+      const threshMatch = raw.match(/^\s*(?:threshold|compression_threshold|compact_threshold)\s*:\s*([0-9.]+)/m);
+      if (threshMatch) {
+        const parsed = Number(threshMatch[1]);
+        if (Number.isFinite(parsed) && parsed >= 0.5 && parsed <= 0.95) {
+          compactionThresholdRatio = parsed;
+        }
+      }
+      const modelMatch = raw.match(/^\s*default\s*:\s*["']?([^\s"'#]+)["']?/m);
+      if (modelMatch && modelMatch[1]) {
+        modelId = modelMatch[1].trim();
+      }
+    }
+  } catch {
+    // ignore unreadable optional local config
+  }
+  return { modelId, contextWindow, compactionThresholdRatio };
+}
+
+function captureUsageFromSseChunk(channelId: string, chunk: string, model: string): void {
+  if (!chunk.includes("usage") && !chunk.includes("prompt_tokens") && !chunk.includes("input_tokens")) {
+    return;
+  }
+  const lines = chunk.split(/\r?\n/);
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("data:")) continue;
+    const payload = trimmed.slice(5).trim();
+    if (!payload || payload === "[DONE]") continue;
+    try {
+      const parsed = JSON.parse(payload);
+      const usage = extractProviderTokenUsage(parsed, model);
+      if (usage) {
+        lastUsageByChannel.set(channelId, usage);
+      }
+    } catch {
+      // ignore partial SSE JSON frames
+    }
+  }
+}
 
 function parseArgFlag(name: string): string | undefined {
   const args = process.argv.slice(2);
@@ -1496,7 +1613,10 @@ async function executeGatewayTurn(
       onContentDelta,
     };
 
-    await readStreamWithParser(gwRes.body, (chunk) => parser.push(chunk, callbacks));
+    await readStreamWithParser(gwRes.body, (chunk) => {
+      captureUsageFromSseChunk(channel.id, chunk, resolvedModel);
+      parser.push(chunk, callbacks);
+    });
     const parsed = parser.finish(callbacks);
 
     if (parsed.reasoning.trim()) {
@@ -1522,7 +1642,12 @@ async function executeGatewayTurn(
     };
   }
 
-  const nonStream = parseChatCompletionsJson(await gwRes.json().catch(() => null));
+  const rawNonStreamJson = await gwRes.json().catch(() => null);
+  const directUsage = extractProviderTokenUsage(rawNonStreamJson, resolvedModel);
+  if (directUsage) {
+    lastUsageByChannel.set(channel.id, directUsage);
+  }
+  const nonStream = parseChatCompletionsJson(rawNonStreamJson);
   if (!nonStream) {
     return {
       reply: "",
@@ -1675,6 +1800,106 @@ async function createServer() {
     res.json(ctx);
   });
 
+  app.get("/api/hermes/model-info", async (req, res) => {
+    const profileParam = typeof req.query.profile === "string" ? req.query.profile : undefined;
+    const requestedModel = typeof req.query.model === "string" ? req.query.model.trim() : "";
+    const channelIdParam = typeof req.query.channelId === "string" ? req.query.channelId.trim() : "";
+    const forceRefresh = req.query.refresh === "1" || req.query.refresh === "true";
+    const now = Date.now();
+
+    const localCfg = readHermesLocalModelConfig();
+    const [status, liveCatalog] = await Promise.all([
+      probeHermesGateway(profileParam),
+      fetchLiveModelCatalog(forceRefresh),
+    ]);
+
+    const gatewaySpecs: ModelInfoSpec[] = [];
+    if (status.connected) {
+      const [optRes, modelsRes] = await Promise.all([
+        fetchHermesGateway("/api/model/options", { method: "GET" }, 1800, undefined, status.profile).catch(
+          () => null
+        ),
+        fetchHermesGateway("/v1/models", { method: "GET" }, 1500, undefined, status.profile).catch(
+          () => null
+        ),
+      ]);
+      if (optRes?.ok) {
+        const parsed = parseExternalModelCatalog(await optRes.json().catch(() => null), "gateway", now);
+        gatewaySpecs.push(...parsed);
+      }
+      if (modelsRes?.ok) {
+        const parsed = parseExternalModelCatalog(await modelsRes.json().catch(() => null), "gateway", now);
+        gatewaySpecs.push(...parsed);
+      }
+    }
+
+    const effectiveModelId =
+      requestedModel ||
+      (status.activeModel && status.activeModel !== "hermes-agent" ? status.activeModel : "") ||
+      localCfg.modelId ||
+      status.activeModel ||
+      "hermes-agent";
+
+    const activeModel = resolveModelInfoSpec({
+      modelId: effectiveModelId,
+      providerHint: status.activeProvider,
+      gatewaySpecs,
+      liveCatalogSpecs: liveCatalog.specs,
+      configContextWindow: localCfg.contextWindow,
+      fetchedAtMs: now,
+    });
+
+    // Build a concise deduplicated list of available models (gateway models + curated popular specs resolved via live catalog)
+    const candidateIds: string[] = [
+      activeModel.id,
+      ...status.models.slice(0, 12),
+      "nousresearch/hermes-4-70b",
+      "anthropic/claude-sonnet-4",
+      "openai/gpt-4.1",
+      "openai/gpt-4o",
+      "google/gemini-2.5-pro",
+      "deepseek/deepseek-r1",
+    ];
+    const seen = new Set<string>();
+    const availableModels: ModelInfoSpec[] = [];
+    for (const cid of candidateIds) {
+      const key = cid.trim().toLowerCase();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      availableModels.push(
+        resolveModelInfoSpec({
+          modelId: cid,
+          gatewaySpecs,
+          liveCatalogSpecs: liveCatalog.specs,
+          fetchedAtMs: now,
+        })
+      );
+      if (availableModels.length >= 10) break;
+    }
+
+    const normalizedChannel = channelIdParam ? normalizeChannelKey(channelIdParam) : "";
+    const lastReportedUsage = normalizedChannel ? lastUsageByChannel.get(normalizedChannel) ?? null : null;
+
+    const payload: ModelInfoResponse = {
+      activeModel,
+      availableModels:
+        availableModels.length > 0
+          ? availableModels
+          : VERIFIED_MODEL_SPECS.slice(0, 6).map((s) => ({
+              ...s,
+              metadataSource: "catalog" as const,
+              fetchedAtMs: now,
+            })),
+      gatewayConnected: status.connected,
+      liveCatalogFetched: liveCatalog.liveFetched,
+      compactionThresholdRatio: localCfg.compactionThresholdRatio,
+      lastReportedUsage,
+      fetchedAtMs: now,
+    };
+
+    res.json(payload);
+  });
+
   app.get("/api/hermes/skills", async (req, res) => {
     const profileParam = typeof req.query.profile === "string" ? req.query.profile : undefined;
     try {
@@ -1689,6 +1914,196 @@ async function createServer() {
       res.status(503).json({
         error: err instanceof Error ? err.message : "Gateway unreachable",
         skills: [],
+      });
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // TypeSafe AI Jev × DevvGwardo/uniichat-recall Hermes Skill & Proxy Routes
+  // -------------------------------------------------------------------------
+  const REPO_JEV_SKILL_PATH = path.join(
+    __dirname,
+    "skills",
+    "hermes",
+    "uniichat-recall-jev",
+    "SKILL.md"
+  );
+
+  function resolveLocalHermesSkillInstallPath(): string {
+    const hermesHomeRoot = process.env.HERMES_HOME_ROOT || path.join(os.homedir(), ".hermes");
+    return path.join(hermesHomeRoot, "skills", "memory", "uniichat-recall-jev", "SKILL.md");
+  }
+
+  app.get("/api/hermes/jev/skill", (_req, res) => {
+    try {
+      const markdown = fs.existsSync(REPO_JEV_SKILL_PATH)
+        ? fs.readFileSync(REPO_JEV_SKILL_PATH, "utf8")
+        : "";
+      const installedPath = resolveLocalHermesSkillInstallPath();
+      const isInstalledLocally = fs.existsSync(installedPath);
+      const liveJevConfigured = Boolean(process.env.TYPESAFE_API_KEY?.trim());
+      const jevModel = process.env.TYPESAFE_JEV_MODEL?.trim() || JEV_CONTEXT_LIMITS.defaultModel;
+      res.json({
+        skillName: "uniichat-recall-jev",
+        repoPath: "skills/hermes/uniichat-recall-jev/SKILL.md",
+        installedPath,
+        isInstalledLocally,
+        liveJevConfigured,
+        jevModel,
+        endpoint: process.env.TYPESAFE_API_URL?.trim() || JEV_CONTEXT_LIMITS.endpoint,
+        markdown,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : "Failed to load Hermes skill file",
+      });
+    }
+  });
+
+  app.post("/api/hermes/jev/skill/install", (_req, res) => {
+    try {
+      if (!fs.existsSync(REPO_JEV_SKILL_PATH)) {
+        res.status(404).json({ error: "Bundled uniichat-recall-jev SKILL.md not found." });
+        return;
+      }
+      const markdown = fs.readFileSync(REPO_JEV_SKILL_PATH, "utf8");
+      const targetPath = resolveLocalHermesSkillInstallPath();
+      fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+      fs.writeFileSync(targetPath, markdown, "utf8");
+      res.json({
+        installed: true,
+        skillName: "uniichat-recall-jev",
+        installedPath: targetPath,
+      });
+    } catch (err) {
+      res.status(500).json({
+        installed: false,
+        error: err instanceof Error ? err.message : "Unable to write skill into ~/.hermes/skills",
+      });
+    }
+  });
+
+  app.post("/api/hermes/jev/evaluate", async (req, res) => {
+    const startedAt = Date.now();
+    try {
+      const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
+      const sessionId =
+        typeof body.sessionId === "string" && body.sessionId.trim()
+          ? body.sessionId.trim().slice(0, 120)
+          : "active-session";
+      const rawMode = typeof body.mode === "string" ? body.mode : "coverage-rerank";
+      const mode: UniichatRetrievalMode =
+        rawMode === "coverage-rerank" ||
+        rawMode === "keyword-first-pass" ||
+        rawMode === "bm25-only" ||
+        rawMode === "original-hermes"
+          ? rawMode
+          : "coverage-rerank";
+      const queryExpansion = body.queryExpansion !== false;
+      const resetThreshold =
+        typeof body.resetThreshold === "number" && Number.isFinite(body.resetThreshold)
+          ? Math.max(0.55, Math.min(0.92, body.resetThreshold))
+          : 0.78;
+      const simulatedTurnOffset =
+        typeof body.simulatedTurnOffset === "number" && Number.isFinite(body.simulatedTurnOffset)
+          ? Math.max(0, Math.min(40, Math.round(body.simulatedTurnOffset)))
+          : 0;
+
+      const rawEntries = Array.isArray(body.entries) ? body.entries : [];
+      const sanitizedEntries = rawEntries.slice(-80).map((item, idx) => {
+        const rec = item && typeof item === "object" ? (item as Record<string, unknown>) : {};
+        const role: "user" | "hermes" | "command" | "activity" =
+          rec.role === "user" || rec.role === "hermes" || rec.role === "command" || rec.role === "activity"
+            ? rec.role
+            : "user";
+        return {
+          id: typeof rec.id === "string" ? rec.id : `e-${idx}`,
+          role,
+          text: typeof rec.text === "string" ? rec.text.slice(0, 2400) : "",
+          timestamp: typeof rec.timestamp === "string" ? rec.timestamp : "",
+        };
+      });
+
+      const baseSnapshot = analyzeSessionEntries(sanitizedEntries);
+      const snapshot =
+        simulatedTurnOffset > 0
+          ? {
+              ...baseSnapshot,
+              turnCount: baseSnapshot.turnCount + simulatedTurnOffset,
+              estimatedTokens:
+                baseSnapshot.estimatedTokens + simulatedTurnOffset * baseSnapshot.avgTokensPerTurn,
+              topicDriftRatio: Math.min(0.88, Math.max(0.12, baseSnapshot.topicDriftRatio + simulatedTurnOffset * 0.016)),
+            }
+          : baseSnapshot;
+
+      const apiKey = process.env.TYPESAFE_API_KEY?.trim();
+      const apiUrl = process.env.TYPESAFE_API_URL?.trim() || JEV_CONTEXT_LIMITS.endpoint;
+      const jevModel = process.env.TYPESAFE_JEV_MODEL?.trim() || JEV_CONTEXT_LIMITS.defaultModel;
+
+      if (apiKey) {
+        const payload = buildTypeSafeJevRequestPayload({
+          sessionId,
+          mode,
+          queryExpansion,
+          resetThreshold,
+          snapshot,
+          model: jevModel,
+        });
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 8000);
+        try {
+          const upstream = await fetch(apiUrl, {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${apiKey}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify(payload),
+            signal: controller.signal,
+          });
+          clearTimeout(timer);
+          if (upstream.ok) {
+            const json = await upstream.json().catch(() => null);
+            const parsed = parseTypeSafeJevResponse(json, Date.now() - startedAt, jevModel);
+            if (parsed) {
+              res.json({ evaluation: parsed, liveJevConfigured: true });
+              return;
+            }
+          }
+          const errText = await upstream.text().catch(() => "");
+          const fallback = buildCalibratedBaselineEvaluation({
+            mode,
+            queryExpansion,
+            resetThreshold,
+            snapshot,
+          });
+          fallback.note = `TypeSafe Jev API returned HTTP ${upstream.status}${errText ? ` (${errText.slice(0, 80)})` : ""} · fell back to benchmark curve`;
+          res.json({ evaluation: fallback, liveJevConfigured: true });
+          return;
+        } catch (err) {
+          clearTimeout(timer);
+          const fallback = buildCalibratedBaselineEvaluation({
+            mode,
+            queryExpansion,
+            resetThreshold,
+            snapshot,
+          });
+          fallback.note = `TypeSafe Jev unreachable (${err instanceof Error ? err.message : "network error"}) · using benchmark curve`;
+          res.json({ evaluation: fallback, liveJevConfigured: true });
+          return;
+        }
+      }
+
+      const evaluation = buildCalibratedBaselineEvaluation({
+        mode,
+        queryExpansion,
+        resetThreshold,
+        snapshot,
+      });
+      res.json({ evaluation, liveJevConfigured: false });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : "Evaluation failed",
       });
     }
   });
@@ -2728,6 +3143,7 @@ async function createServer() {
 
   app.post("/api/hermes/sessions/:channelId/reset", async (req, res) => {
     const slug = normalizeChannelKey(req.params.channelId) || "general";
+    lastUsageByChannel.delete(slug);
     const existing = channels.find((c) => c.id === slug);
     const targetProfile = existing?.profile || getGatewayConfig().profile;
     activeRunAborts.get(slug)?.abort();

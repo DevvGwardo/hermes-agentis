@@ -545,6 +545,20 @@ export function UiCustomizerStudio({
                   onToggle={(next) => onApplyPatch({ showTopNav: next }, 'studio')}
                   testId="ui-toggle-topnav"
                 />
+                <ToggleRow
+                  label="Jev recall accuracy monitor"
+                  hint="uniichat-recall projection graph & Hermes SKILL.md"
+                  checked={config.showJevRecall}
+                  onToggle={(next) => onApplyPatch({ showJevRecall: next }, 'studio')}
+                  testId="ui-toggle-jev-recall"
+                />
+                <ToggleRow
+                  label="Model context window meter"
+                  hint="Live model specs and token usage gauge in top bar"
+                  checked={config.showContextMeter}
+                  onToggle={(next) => onApplyPatch({ showContextMeter: next }, 'studio')}
+                  testId="ui-toggle-context-meter"
+                />
               </div>
 
               <div className="space-y-3 pt-2 border-t border-white/8">

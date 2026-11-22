@@ -79,6 +79,8 @@ export const AVAILABLE_COMMANDS = [
   '/brief',
   '/tasks',
   '/skills',
+  '/recall',
+  '/context',
   '/toolsets',
   '/memory',
   '/cron',
@@ -317,6 +319,39 @@ export function executeCliInput(rawInput: string, ctx: CliContext): CliExecution
         mood: 'focused',
         spokenText: `${skills.filter((s) => s.enabled).length} skills loaded from GET /v1/skills.`,
         output: ['HERMES AGENT // GET /v1/skills', ...lines].join('\n'),
+      };
+    }
+
+    case '/recall': {
+      const arg = argStr.toLowerCase();
+      const nextShow = arg === 'off' || arg === 'hide' || arg === 'close' ? false : true;
+      return {
+        type: 'handled',
+        mood: 'focused',
+        spokenText: nextShow
+          ? 'Opened Jev uniichat-recall accuracy projection monitor.'
+          : 'Closed Jev uniichat-recall accuracy projection monitor.',
+        output: nextShow
+          ? 'HERMES SKILL // uniichat-recall-jev\n  Jev recall accuracy monitor enabled (DevvGwardo/uniichat-recall · 93.3% hit@1 baseline · TypeSafe System One).'
+          : 'HERMES SKILL // uniichat-recall-jev\n  Jev recall accuracy monitor hidden.',
+        uiPatch: { showJevRecall: nextShow },
+      };
+    }
+
+    case '/context': {
+      const arg = argStr.toLowerCase();
+      const nextShow = arg === 'off' || arg === 'hide' || arg === 'close' ? false : true;
+      const model = ctx.activeModel || 'hermes-agent';
+      return {
+        type: 'handled',
+        mood: 'focused',
+        spokenText: nextShow
+          ? `Context window meter enabled for ${model}.`
+          : 'Context window meter hidden.',
+        output: nextShow
+          ? `HERMES AGENT // MODEL CONTEXT WINDOW\n  Active model: ${model}\n  Context meter enabled in workspace top bar.`
+          : 'HERMES AGENT // MODEL CONTEXT WINDOW\n  Context meter hidden from top bar.',
+        uiPatch: { showContextMeter: nextShow },
       };
     }
 
