@@ -552,20 +552,27 @@ export function createPortraitAnimator() {
   let prevHeadTilt = 0;
   let prevHeadYaw = 0;
   let prevHeadNodY = 0;
+  let baseHeadPitch = 0;
   let prevMood: ExpressionMood | null = null;
   let prevSpeaking = false;
 
   const triggerImpulse = (kind: 'mood' | 'speak' | 'tap' = 'tap') => {
-    if (kind === 'mood' || kind === 'tap') {
-      impulseNodVel = clamp(impulseNodVel + 0.12, -0.22, 0.22);
-      impulsePitchVel = clamp(impulsePitchVel + 0.68, -1.15, 1.15);
-      browVel = clamp(browVel + 1.85, -3.0, 3.0);
+    if (kind === 'tap') {
+      impulseNodVel = clamp(impulseNodVel + 0.08, -0.14, 0.14);
+      impulsePitchVel = clamp(impulsePitchVel + 0.58, -0.78, 0.78);
+      browVel = clamp(browVel + 1.35, -2.4, 2.4);
       hairVelX = clamp(hairVelX + 0.14, -0.26, 0.26);
-      hairVelY = clamp(hairVelY + 0.095, -0.17, 0.17);
+      hairVelY = clamp(hairVelY + 0.09, -0.16, 0.16);
+    } else if (kind === 'mood') {
+      impulseNodVel = clamp(impulseNodVel + 0.045, -0.10, 0.10);
+      impulsePitchVel = clamp(impulsePitchVel + 0.16, -0.35, 0.35);
+      browVel = clamp(browVel + 1.05, -2.0, 2.0);
+      hairVelX = clamp(hairVelX + 0.10, -0.22, 0.22);
+      hairVelY = clamp(hairVelY + 0.07, -0.14, 0.14);
     } else if (kind === 'speak') {
-      impulseNodVel = clamp(impulseNodVel + 0.065, -0.14, 0.14);
-      browVel = clamp(browVel + 1.10, -2.0, 2.0);
-      hairVelY = clamp(hairVelY + 0.048, -0.11, 0.11);
+      impulseNodVel = clamp(impulseNodVel + 0.04, -0.09, 0.09);
+      browVel = clamp(browVel + 0.85, -1.7, 1.7);
+      hairVelY = clamp(hairVelY + 0.045, -0.10, 0.10);
     }
   };
 
@@ -600,43 +607,52 @@ export function createPortraitAnimator() {
         smoothEnergy
       );
 
-      // Asymmetric crisp blink: fast snap-close (rate 52), graceful lid lift (rate 22)
-      const blinkRate = target.blink > state.blink ? 52 : 22;
+      // Asymmetric crisp blink: faster close (rate 30), graceful lid lift (rate 15) for smooth low-jerk eyelid arc
+      const blinkRate = target.blink > state.blink ? 30 : 15;
       state.blink = expApproach(state.blink, target.blink, blinkRate, clampedDt);
-      state.squint = expApproach(state.squint, target.squint, 10, clampedDt);
-      state.wide = expApproach(state.wide, target.wide, 14, clampedDt);
+      state.squint = expApproach(state.squint, target.squint, 9.5, clampedDt);
+      state.wide = expApproach(state.wide, target.wide, 12.5, clampedDt);
 
       // Smoothly damped brow micro-expression spring for expressive emphasis
-      browVel += ((target.browLift - state.browLift) * 125 - browVel * 20) * clampedDt;
+      browVel += ((target.browLift - state.browLift) * 110 - browVel * 20.5) * clampedDt;
       state.browLift = clamp(state.browLift + browVel * clampedDt, -0.48, 1.0);
 
-      // Snappy critically-damped 2nd-order filter for lip-sync mouth & jaw (crisp syllable hits, zero teleport pops)
-      const mouthStiffness = target.mouthOpen > state.mouthOpen ? 162 : 138;
-      mouthVel += ((target.mouthOpen - state.mouthOpen) * mouthStiffness - mouthVel * 23.2) * clampedDt;
+      // Critically-damped 2nd-order filter for lip-sync mouth & jaw with velocity cap (crisp syllable hits, zero pops)
+      const mouthStiffness = target.mouthOpen > state.mouthOpen ? 108 : 94;
+      mouthVel = clamp(
+        mouthVel + ((target.mouthOpen - state.mouthOpen) * mouthStiffness - mouthVel * 21.8) * clampedDt,
+        -3.2,
+        3.2
+      );
       state.mouthOpen = clamp01(state.mouthOpen + mouthVel * clampedDt);
 
-      jawVel += ((target.jawDrop - state.jawDrop) * 156 - jawVel * 22.8) * clampedDt;
+      jawVel = clamp(
+        jawVel + ((target.jawDrop - state.jawDrop) * 102 - jawVel * 21.2) * clampedDt,
+        -3.0,
+        3.0
+      );
       state.jawDrop = clamp01(state.jawDrop + jawVel * clampedDt);
 
-      state.mouthWidth = expApproach(state.mouthWidth, target.mouthWidth, 19.5, clampedDt);
-      state.mouthRound = expApproach(state.mouthRound, target.mouthRound, 20.0, clampedDt);
-      state.smile = expApproach(state.smile, target.smile, 13.5, clampedDt);
-      state.teethTop = expApproach(state.teethTop, target.teethTop, 21.0, clampedDt);
-      state.teethBottom = expApproach(state.teethBottom, target.teethBottom, 20.0, clampedDt);
-      state.tongueShow = expApproach(state.tongueShow, target.tongueShow, 19.5, clampedDt);
-      state.tongueLift = expApproach(state.tongueLift, target.tongueLift, 19.5, clampedDt);
-      state.lipPress = expApproach(state.lipPress, target.lipPress, 22.0, clampedDt);
-      state.lipBite = expApproach(state.lipBite, target.lipBite, 21.0, clampedDt);
-      state.puckerRing = expApproach(state.puckerRing, target.puckerRing, 20.0, clampedDt);
-      state.restPart = expApproach(state.restPart, target.restPart, 18.0, clampedDt);
+      state.mouthWidth = expApproach(state.mouthWidth, target.mouthWidth, 16.0, clampedDt);
+      state.mouthRound = expApproach(state.mouthRound, target.mouthRound, 16.5, clampedDt);
+      state.smile = expApproach(state.smile, target.smile, 11.5, clampedDt);
+      state.teethTop = expApproach(state.teethTop, target.teethTop, 17.5, clampedDt);
+      state.teethBottom = expApproach(state.teethBottom, target.teethBottom, 16.5, clampedDt);
+      state.tongueShow = expApproach(state.tongueShow, target.tongueShow, 16.0, clampedDt);
+      state.tongueLift = expApproach(state.tongueLift, target.tongueLift, 16.0, clampedDt);
+      state.lipPress = expApproach(state.lipPress, target.lipPress, 18.0, clampedDt);
+      state.lipBite = expApproach(state.lipBite, target.lipBite, 17.5, clampedDt);
+      state.puckerRing = expApproach(state.puckerRing, target.puckerRing, 16.5, clampedDt);
+      state.restPart = expApproach(state.restPart, target.restPart, 15.0, clampedDt);
 
       // Crisp eye saccades between fixation points
-      state.gazeX = expApproach(state.gazeX, target.gazeX, 18, clampedDt);
-      state.gazeY = expApproach(state.gazeY, target.gazeY, 18, clampedDt);
+      state.gazeX = expApproach(state.gazeX, target.gazeX, 16.5, clampedDt);
+      state.gazeY = expApproach(state.gazeY, target.gazeY, 16.5, clampedDt);
 
       if (reducedMotion) {
         state.headYaw = expApproach(state.headYaw, target.headYaw * 0.2, 5, clampedDt);
-        state.headPitch = expApproach(state.headPitch, target.headPitch * 0.2, 5, clampedDt);
+        baseHeadPitch = expApproach(baseHeadPitch, target.headPitch * 0.2, 5, clampedDt);
+        state.headPitch = baseHeadPitch;
         state.headTilt = expApproach(state.headTilt, target.headTilt * 0.25, 6, clampedDt);
         state.headNodY = expApproach(state.headNodY, target.headNodY * 0.2, 6, clampedDt);
         state.headSwayX = 0;
@@ -648,25 +664,24 @@ export function createPortraitAnimator() {
         impulsePitchOffset = 0;
         impulsePitchVel = 0;
       } else {
-        impulseNodVel += (-impulseNodOffset * 135 - impulseNodVel * 17) * clampedDt;
-        impulseNodOffset = clamp(impulseNodOffset + impulseNodVel * clampedDt, -0.022, 0.022);
+        impulseNodVel += (-impulseNodOffset * 95 - impulseNodVel * 19.5) * clampedDt;
+        impulseNodOffset = clamp(impulseNodOffset + impulseNodVel * clampedDt, -0.015, 0.015);
 
-        impulsePitchVel += (-impulsePitchOffset * 120 - impulsePitchVel * 16) * clampedDt;
-        impulsePitchOffset = clamp(impulsePitchOffset + impulsePitchVel * clampedDt, -0.085, 0.085);
+        impulsePitchVel += (-impulsePitchOffset * 88 - impulsePitchVel * 18.8) * clampedDt;
+        impulsePitchOffset = clamp(impulsePitchOffset + impulsePitchVel * clampedDt, -0.07, 0.07);
 
-        state.headYaw = expApproach(state.headYaw, target.headYaw, 6.2, clampedDt);
-        state.headPitch = clamp(
-          expApproach(state.headPitch, target.headPitch, 6.6, clampedDt) + impulsePitchOffset,
-          -0.24,
-          0.24
+        state.headYaw = expApproach(state.headYaw, target.headYaw, 5.8, clampedDt);
+        baseHeadPitch = expApproach(baseHeadPitch, target.headPitch, 6.2, clampedDt);
+        state.headPitch = clamp(baseHeadPitch + impulsePitchOffset, -0.24, 0.24);
+        state.headTilt = expApproach(state.headTilt, target.headTilt, 6.8, clampedDt);
+        state.headNodY = expApproach(
+          state.headNodY,
+          target.headNodY + impulseNodOffset - Math.max(0, jawVel) * 0.0005,
+          7.6,
+          clampedDt
         );
-        state.headTilt = expApproach(state.headTilt, target.headTilt, 7.2, clampedDt);
-        state.headNodY =
-          expApproach(state.headNodY, target.headNodY, 8.4, clampedDt) +
-          impulseNodOffset -
-          Math.max(0, jawVel) * 0.0012;
-        state.headSwayX = expApproach(state.headSwayX, target.headSwayX, 7.4, clampedDt);
-        state.shoulderY = expApproach(state.shoulderY, target.shoulderY, 5.5, clampedDt);
+        state.headSwayX = expApproach(state.headSwayX, target.headSwayX, 6.8, clampedDt);
+        state.shoulderY = expApproach(state.shoulderY, target.shoulderY, 5.2, clampedDt);
 
         // Spring-damper secondary follow-through on lower hair curls reacting smoothly to head motion
         const tiltVel = clamp((state.headTilt - prevHeadTilt) / clampedDt, -1.2, 1.2);
@@ -884,14 +899,14 @@ export function resolveReferencePoseBlend(
     mouthIndexA = smileAmt > 0.45 ? 11 : 0; // 12 or 01
     mouthIndexB = 1; // gentle parting (02)
     mouthBlend = smoothstep(0.02, 0.12, open);
-  } else if (open < 0.34) {
+  } else if (open < (viseme === 'wide' ? 0.18 : 0.34)) {
     mouthIndexA = 1; // 02 gentle part
     mouthIndexB = 2; // 03 crisp open + upper teeth
-    mouthBlend = (open - 0.12) / 0.22;
+    mouthBlend = (open - 0.12) / (viseme === 'wide' ? 0.06 : 0.22);
   } else if (open < 0.66) {
     mouthIndexA = 2; // 03 crisp open
     mouthIndexB = mood === 'thinking' ? 8 : 3; // 09 oblique or 04 peak open
-    mouthBlend = (open - 0.34) / 0.32;
+    mouthBlend = clamp01((open - (viseme === 'wide' ? 0.18 : 0.34)) / (viseme === 'wide' ? 0.48 : 0.32));
   } else {
     mouthIndexA = 2; // 03 conversational open
     mouthIndexB = 3; // 04 wide jaw drop
@@ -1434,24 +1449,24 @@ function applyReferenceEyeExpression(
     const skinToneL = 0.70;
     const skinToneR = clamp01(0.67 - smoothstep(0.32, 0.46, ax) * 0.24);
 
-    const wipeBotL = blink > 0.64 ? lerp(upperDropL, 0.476, smoothstep(0.64, 0.88, blink)) : upperDropL;
-    const wipeBotR = blink > 0.64 ? lerp(upperDropR, 0.478, smoothstep(0.64, 0.88, blink)) : upperDropR;
+    const wipeBotL = blink > 0.45 ? lerp(upperDropL, 0.476, smoothstep(0.45, 0.94, blink)) : upperDropL;
+    const wipeBotR = blink > 0.45 ? lerp(upperDropR, 0.478, smoothstep(0.45, 0.94, blink)) : upperDropR;
 
     if (inEyeXL > 0.02 && ay > 0.398 && ay < wipeBotL + 0.004) {
       const vMask = smoothstep(0.398, 0.408, ay) * (1 - smoothstep(wipeBotL - 0.004, wipeBotL + 0.004, ay));
-      const mask = inEyeXL * vMask * smoothstep(0.04, 0.20, blink);
+      const mask = inEyeXL * vMask * smoothstep(0.04, 0.24, blink);
       lum = lerp(lum, skinToneL, mask * 0.98);
     }
     if (inEyeXR > 0.02 && ay > 0.384 && ay < wipeBotR + 0.004) {
       const vMask = smoothstep(0.384, 0.395, ay) * (1 - smoothstep(wipeBotR - 0.004, wipeBotR + 0.004, ay));
-      const mask = inEyeXR * vMask * smoothstep(0.04, 0.20, blink);
+      const mask = inEyeXR * vMask * smoothstep(0.04, 0.24, blink);
       lum = lerp(lum, skinToneR, mask * 0.98);
     }
 
-    if (blink > 0.70) {
+    if (blink > 0.62) {
       const lowCleanL = inEyeXL * smoothstep(botL - 0.004, botL + 0.005, ay) * (1 - smoothstep(botL + 0.005, 0.476, ay));
       const lowCleanR = inEyeXR * smoothstep(botR - 0.004, botR + 0.005, ay) * (1 - smoothstep(botR + 0.005, 0.478, ay));
-      const fullClean = smoothstep(0.70, 0.92, blink);
+      const fullClean = smoothstep(0.62, 0.94, blink);
       if (lowCleanL > 0.02) lum = lerp(lum, skinToneL, lowCleanL * fullClean * 0.92);
       if (lowCleanR > 0.02) lum = lerp(lum, skinToneR, lowCleanR * fullClean * 0.92);
     }
@@ -1619,13 +1634,13 @@ function applyReferenceMouthExpression(
     const cornerX = (ax - 0.274) * 28;
     const cornerCurve = cornerX * cornerX * 0.0018;
     // Crisp inward-tucked bilabial seal (wider and firmer than relaxed closed line)
-    const dSeal = sdCapsule2(ax, ay - cornerCurve, 0.236, 0.616, 0.312, 0.613, 0.0040);
-    if (dSeal < 0.0055 && ax >= 0.226) {
-      const sMask = (1 - smoothstep(-0.002, 0.0038, dSeal)) * pressBlend;
-      lum = lerp(lum, 0.010, sMask * 0.98);
+    const dSeal = sdCapsule2(ax, ay - cornerCurve, 0.233, 0.616, 0.315, 0.613, 0.0038);
+    if (dSeal < 0.0052 && ax >= 0.224) {
+      const sMask = (1 - smoothstep(-0.002, 0.0036, dSeal)) * pressBlend;
+      lum = lerp(lum, 0.012, sMask * 0.96);
     }
-    const dTickL = sdCapsule2(ax, ay, 0.236, 0.611, 0.238, 0.620, 0.0022);
-    const dTickR = sdCapsule2(ax, ay, 0.311, 0.609, 0.312, 0.618, 0.0022);
+    const dTickL = sdCapsule2(ax, ay, 0.233, 0.610, 0.235, 0.621, 0.0022);
+    const dTickR = sdCapsule2(ax, ay, 0.314, 0.608, 0.315, 0.619, 0.0022);
     const dTicks = dTickL < dTickR ? dTickL : dTickR;
     if (dTicks < 0.0045 && ax >= 0.226) {
       const tMask = (1 - smoothstep(-0.002, 0.0032, dTicks)) * pressBlend;
@@ -1658,18 +1673,18 @@ function applyReferenceMouthExpression(
 
   const baseRy =
     lerp(
-      lerp(0.012, 0.019, clamp01(openAmt / 0.45)),
-      lerp(0.021, 0.036, clamp01((openAmt - 0.45) / 0.55)),
+      lerp(0.014, 0.021, clamp01(openAmt / 0.45)),
+      lerp(0.023, 0.050, clamp01((openAmt - 0.45) / 0.55)),
       openHigh
     ) +
-    liftWPre * 0.004;
+    liftWPre * 0.005;
   const ry = lerp(
     lerp(lerp(lerp(baseRy, 0.0062, restW), 0.0125, fvW), lerp(0.0165, 0.020, openAmt), eeW),
-    lerp(0.016, 0.026, openAmt),
+    lerp(0.016, 0.028, openAmt),
     roundW
   );
 
-  const cy = my + lerp(0.000, 0.013, motion.jawDrop);
+  const cy = my + lerp(0.000, 0.021, motion.jawDrop);
   const slantScale = lerp(lerp(0, -0.018, fvW), -0.032, eeW);
   const slantY = (ax - mx) * slantScale;
   const mouthLocalY = ay - slantY;
@@ -1697,7 +1712,7 @@ function applyReferenceMouthExpression(
 
     if (motion.teethTop > 0.12 && roundW < 0.92) {
       // Keep a crisp dark oral slit beneath upper teeth on Ah/Uh (small) as well as wide vowels
-      const openCutoff = lerp(cy - ry * 0.26, cy - ry * 0.42, openHigh);
+      const openCutoff = lerp(cy - ry * 0.26, cy - ry * 0.60, openHigh);
       const teethCutoff = lerp(
         lerp(lerp(openCutoff, cy + ry * 0.06, restW), cy - 0.0020, eeW),
         cy + 0.0008,
@@ -1723,18 +1738,18 @@ function applyReferenceMouthExpression(
     if (motion.tongueShow > 0.18 && nonRoundFv > 0.05) {
       const liftW = smoothstep(0.18, 0.58, motion.tongueLift);
       if (liftW > 0.02) {
-        // Centered raised tongue tip aligned between crisp left & right dark oral pockets
-        const dTongueTip = sdEllipse(ax, mouthLocalY, mx + 0.008, cy + ry * 0.18, rx * 0.24, ry * 0.42);
+        // Rounded raised tongue tip nestled cleanly between left & right dark oral pockets
+        const dTongueTip = sdEllipse(ax, mouthLocalY, mx + 0.006, cy + ry * 0.14, rx * 0.28, ry * 0.34);
         if (dTongueTip < 0.004) {
-          const tgMask = (1 - smoothstep(-0.002, 0.0020, dTongueTip)) * motion.tongueShow * cMask * nonRoundFv * liftW;
-          lum = Math.max(lum, 0.88 * tgMask);
+          const tgMask = (1 - smoothstep(-0.002, 0.0024, dTongueTip)) * motion.tongueShow * cMask * nonRoundFv * liftW;
+          lum = Math.max(lum, 0.80 * tgMask);
         }
       }
       if (liftW < 0.98) {
-        const dFloorTongue = sdEllipse(ax, mouthLocalY, mx + 0.002, cy + ry * 0.66, rx * 0.56, ry * 0.30);
+        const dFloorTongue = sdEllipse(ax, mouthLocalY, mx + 0.002, cy + ry * 0.72, rx * 0.54, ry * 0.24);
         if (dFloorTongue < 0.005) {
           const tgMask = (1 - smoothstep(-0.002, 0.003, dFloorTongue)) * motion.tongueShow * cMask * nonRoundFv * (1 - liftW);
-          lum = Math.max(lum, 0.43 * tgMask);
+          lum = Math.max(lum, 0.28 * tgMask);
         }
       }
     }
@@ -1750,10 +1765,13 @@ function applyReferenceMouthExpression(
   }
 
   if (motion.puckerRing > 0.20) {
-    const dRing = Math.abs(sdEllipse(ax, mouthLocalY, mx + 0.001, cy + 0.001, rx + 0.0066, ry + 0.0066)) - 0.0038;
-    if (dRing < 0.005 && ax >= 0.228) {
+    const tightPucker = smoothstep(0.92, 1.0, motion.puckerRing) * (1 - smoothstep(0.45, 0.72, openAmt));
+    const dRing = Math.abs(
+      sdEllipse(ax, mouthLocalY, mx + 0.001 - tightPucker * 0.002, cy + 0.001, rx + 0.0062, ry + 0.0064)
+    ) - 0.0040;
+    if (dRing < 0.005 && ax >= 0.226) {
       const rMask = (1 - smoothstep(-0.002, 0.0035, dRing)) * motion.puckerRing * activeBlend;
-      lum = Math.max(lum, rMask * 0.88);
+      lum = Math.max(lum, rMask * (0.88 + tightPucker * 0.07));
     }
   }
 
@@ -1796,14 +1814,15 @@ function sampleReferenceWithExpression(
   const dy = framedY - pivotY - fc.rigidShiftY;
 
   const ax = pivotX + dx * ct - dy * st;
-  let ay = pivotY + dx * st + dy * ct;
+  const faceY = pivotY + dx * st + dy * ct;
+  let ay = faceY;
 
-  // 3. Natural physical chin & jaw-drop articulation during open vowels
+  // 3. Natural physical chin & jaw-drop articulation during open vowels (warps chin/mandible silhouette cleanly)
   const jawAmt = clamp01(motion.jawDrop + motion.mouthOpen * 0.12);
-  if (jawAmt > 0.06 && ay > 0.620 && ay < 0.885 && ax > 0.170 && ax < 0.490) {
+  if (jawAmt > 0.06 && faceY > 0.635 && faceY < 0.920 && ax > 0.170 && ax < 0.490) {
     const latW = smoothstep(0.170, 0.220, ax) * (1 - smoothstep(0.365, 0.490, ax));
-    const vertW = smoothstep(0.620, 0.665, ay) * (1 - smoothstep(0.815, 0.885, ay));
-    ay -= jawAmt * 0.036 * latW * vertW;
+    const vertW = smoothstep(0.635, 0.685, faceY) * (1 - smoothstep(0.845, 0.920, faceY));
+    ay = faceY - jawAmt * 0.044 * latW * vertW;
   }
 
   if (ax < 0 || ax > 1 || ay < 0 || ay > 1) {
@@ -1848,18 +1867,18 @@ function sampleReferenceWithExpression(
 
   // Transparent pixel outside character silhouette: jump straight to acoustic waveform check
   if (lum <= 0.001 && ink <= 0.001) {
-    return fc.hasWaveform && ay < 0.86 ? sampleWaveformHalo(ax, ay, fc) : 0;
+    return fc.hasWaveform && faceY < 0.86 ? sampleWaveformHalo(ax, faceY, fc) : 0;
   }
 
-  if (ink < 0.35 && (fc.hasHeadYawShading || motion.headPitch !== 0) && ay > 0.36 && ay < 0.76 && ax > 0.17 && ax < 0.48) {
-    const cheekArea = smoothstep(0.18, 0.46, ax) * smoothstep(0.38, 0.65, ay) * (1 - smoothstep(0.65, 0.76, ay));
+  if (ink < 0.35 && (fc.hasHeadYawShading || motion.headPitch !== 0) && faceY > 0.36 && faceY < 0.76 && ax > 0.17 && ax < 0.48) {
+    const cheekArea = smoothstep(0.18, 0.46, ax) * smoothstep(0.38, 0.65, faceY) * (1 - smoothstep(0.65, 0.76, faceY));
     lum = clamp01(lum + (motion.headYaw * 0.14 - motion.headPitch * 0.06) * cheekArea);
   }
 
-  if (fc.hasBrowLift && ink < 0.55 && ay > 0.35 && ay < 0.42 && ax > 0.18 && ax < 0.44) {
+  if (fc.hasBrowLift && ink < 0.55 && faceY > 0.35 && faceY < 0.42 && ax > 0.18 && ax < 0.44) {
     const bOffset = -motion.browLift * 0.014;
-    const dBrowL = sdCapsule2(ax, ay, 0.195, 0.392 + bOffset, 0.240, 0.386 + bOffset * 0.85, 0.0042);
-    const dBrowR = sdCapsule2(ax, ay, 0.330, 0.376 + bOffset * 0.9, 0.415, 0.372 + bOffset * 0.75, 0.0048);
+    const dBrowL = sdCapsule2(ax, faceY, 0.195, 0.392 + bOffset, 0.240, 0.386 + bOffset * 0.85, 0.0042);
+    const dBrowR = sdCapsule2(ax, faceY, 0.330, 0.376 + bOffset * 0.9, 0.415, 0.372 + bOffset * 0.75, 0.0048);
     const dBrows = dBrowL < dBrowR ? dBrowL : dBrowR;
     if (dBrows < 0.006) {
       const bMask = (1 - smoothstep(-0.002, 0.0042, dBrows)) * clamp01(Math.abs(motion.browLift));
@@ -1867,12 +1886,12 @@ function sampleReferenceWithExpression(
     }
   }
 
-  if (ax >= 0.16 && ax <= 0.47 && ay >= 0.37 && ay <= 0.51) {
-    lum = applyReferenceEyeExpression(ax, ay, lum, motion);
+  if (ax >= 0.16 && ax <= 0.47 && faceY >= 0.37 && faceY <= 0.51) {
+    lum = applyReferenceEyeExpression(ax, faceY, lum, motion);
   }
 
-  if (ax >= 0.222 && ax <= 0.355 && ay >= 0.575 && ay <= 0.675) {
-    lum = applyReferenceMouthExpression(ax, ay, lum, motion);
+  if (ax >= 0.222 && ax <= 0.355 && faceY >= 0.575 && faceY <= 0.708) {
+    lum = applyReferenceMouthExpression(ax, faceY, lum, motion);
   }
 
   const aura = motion.listenPulse;

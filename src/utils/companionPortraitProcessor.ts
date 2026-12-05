@@ -1037,8 +1037,8 @@ export function renderCompanionPortraitFrame(
 
   const pivotX = profile.pivotX;
   const pivotY = profile.pivotY;
-  const lockLo = profile.shoulderLockY - 0.12;
-  const lockHi = profile.shoulderLockY + 0.09;
+  const lockLo = profile.shoulderLockY - 0.14;
+  const lockHi = profile.shoulderLockY + 0.01;
   const jawAmt = clamp01(mt.jawDrop + mt.open * 0.12);
   const mouth = profile.mouth;
 
@@ -1053,11 +1053,12 @@ export function renderCompanionPortraitFrame(
 
     // Decoupled neck-pivot articulation: head moves naturally while shoulders/collar stay grounded!
     const headWeight = 1 - smoothstep(lockLo, lockHi, uy);
+    const chestAnchor = 1 - smoothstep(profile.shoulderLockY - 0.06, profile.shoulderLockY + 0.01, uy);
     const localTilt = -headTilt * headWeight;
     const cosT = Math.cos(localTilt);
     const sinT = Math.sin(localTilt);
     const localShiftX = headShiftX * headWeight;
-    const localShiftY = headNodY * headWeight + chestBreath * 0.0022 * (1 - headWeight);
+    const localShiftY = headNodY * headWeight + chestBreath * 0.0018 * (1 - headWeight) * chestAnchor;
 
     const framedY = (uy - 0.5) * baseScale + 0.5;
     const dyPivot = framedY - pivotY + localShiftY;

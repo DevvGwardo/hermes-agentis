@@ -631,35 +631,74 @@ function evalPillarDistOnly(wx: number, wy: number, wz: number, fc: FramePrecomp
   return p0 < p1 ? (p0 < p2 ? p0 : p2) : (p1 < p2 ? p1 : p2);
 }
 
-function calcNormalFastVoid(x: number, y: number, z: number, fc: FramePrecompute, hintMat = -1): void {
-  const e = 0.008;
-  let k1: number;
-  let k2: number;
-  let k3: number;
-  let k4: number;
-  if (hintMat === MAT_RING || hintMat === MAT_ORB || hintMat === MAT_PULSE) {
-    k1 = evalRingsDistOnly(x + e, y - e, z - e, fc);
-    k2 = evalRingsDistOnly(x - e, y - e, z + e, fc);
-    k3 = evalRingsDistOnly(x - e, y + e, z - e, fc);
-    k4 = evalRingsDistOnly(x + e, y + e, z + e, fc);
+function evalBodyHairDistOnly(wx: number, wy: number, wz: number, fc: FramePrecompute): number {
+  const y0 = wy - fc.breathY;
+  const px = wx * fc.cTilt - y0 * fc.sTilt;
+  const py1 = wx * fc.sTilt + y0 * fc.cTilt;
+  const py = py1 * fc.cTalkX - wz * fc.sTalkX;
+  const pz = py1 * fc.sTalkX + wz * fc.cTalkX;
+  sdfBestD = 99;
+  sdfBestMat = MAT_BG;
+  if (py > -0.52) evalHeadAssembly(px, py, pz, fc);
+  if (py < 0.05) evalTorsoAssembly(px, py, pz);
+  return sdfBestD;
+}
+
+function evalWingDistOnly(wx: number, wy: number, wz: number, fc: FramePrecompute): number {
+  const y0 = wy - fc.breathY;
+  const px = wx * fc.cTilt - y0 * fc.sTilt;
+  const py1 = wx * fc.sTilt + y0 * fc.cTilt;
+  const py = py1 * fc.cTalkX - wz * fc.sTalkX;
+  const pz = py1 * fc.sTalkX + wz * fc.cTalkX;
+  const ax = px < 0 ? -px : px;
+  sdfBestD = 99;
+  sdfBestMat = MAT_BG;
+  evalWingAssembly(ax, py, pz, fc);
+  return sdfBestD;
+}
+
+function calcNormalFastVoid(
+  x: number,
+  y: number,
+  z: number,
+  fc: FramePrecompute,
+  hintMat = -1,
+  hitD = NaN
+): void {
+  const e = 0.009;
+  let dx: number;
+  let dy: number;
+  let dz: number;
+  if (hintMat === MAT_BODY || hintMat === MAT_HAIR) {
+    const d0 = hitD === hitD ? hitD : evalBodyHairDistOnly(x, y, z, fc);
+    dx = evalBodyHairDistOnly(x + e, y, z, fc) - d0;
+    dy = evalBodyHairDistOnly(x, y + e, z, fc) - d0;
+    dz = evalBodyHairDistOnly(x, y, z + e, fc) - d0;
+  } else if (hintMat === MAT_WING) {
+    const d0 = hitD === hitD ? hitD : evalWingDistOnly(x, y, z, fc);
+    dx = evalWingDistOnly(x + e, y, z, fc) - d0;
+    dy = evalWingDistOnly(x, y + e, z, fc) - d0;
+    dz = evalWingDistOnly(x, y, z + e, fc) - d0;
+  } else if (hintMat === MAT_RING || hintMat === MAT_ORB || hintMat === MAT_PULSE) {
+    const d0 = hitD === hitD ? hitD : evalRingsDistOnly(x, y, z, fc);
+    dx = evalRingsDistOnly(x + e, y, z, fc) - d0;
+    dy = evalRingsDistOnly(x, y + e, z, fc) - d0;
+    dz = evalRingsDistOnly(x, y, z + e, fc) - d0;
   } else if (hintMat === MAT_PILLAR) {
-    k1 = evalPillarDistOnly(x + e, y - e, z - e, fc);
-    k2 = evalPillarDistOnly(x - e, y - e, z + e, fc);
-    k3 = evalPillarDistOnly(x - e, y + e, z - e, fc);
-    k4 = evalPillarDistOnly(x + e, y + e, z + e, fc);
+    const d0 = hitD === hitD ? hitD : evalPillarDistOnly(x, y, z, fc);
+    dx = evalPillarDistOnly(x + e, y, z, fc) - d0;
+    dy = evalPillarDistOnly(x, y + e, z, fc) - d0;
+    dz = evalPillarDistOnly(x, y, z + e, fc) - d0;
   } else {
-    k1 = evalSdfFast(x + e, y - e, z - e, fc, true);
-    k2 = evalSdfFast(x - e, y - e, z + e, fc, true);
-    k3 = evalSdfFast(x - e, y + e, z - e, fc, true);
-    k4 = evalSdfFast(x + e, y + e, z + e, fc, true);
+    const d0 = hitD === hitD ? hitD : evalSdfFast(x, y, z, fc, true);
+    dx = evalSdfFast(x + e, y, z, fc, true) - d0;
+    dy = evalSdfFast(x, y + e, z, fc, true) - d0;
+    dz = evalSdfFast(x, y, z + e, fc, true) - d0;
   }
-  const nx = k1 - k2 - k3 + k4;
-  const ny = -k1 - k2 + k3 + k4;
-  const nz = -k1 + k2 - k3 + k4;
-  const l = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
-  normX = nx / l;
-  normY = ny / l;
-  normZ = nz / l;
+  const l = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1;
+  normX = dx / l;
+  normY = dy / l;
+  normZ = dz / l;
 }
 
 function calcNormalFast(x: number, y: number, z: number, fc: FramePrecompute): Vec3 {
@@ -668,16 +707,16 @@ function calcNormalFast(x: number, y: number, z: number, fc: FramePrecompute): V
 }
 
 /**
- * Fast 2-tap SDF Ambient Occlusion for sculpted crevices.
+ * Fast 1-tap SDF Ambient Occlusion for sculpted crevices.
  */
 function calcAOFast(x: number, y: number, z: number, nx: number, ny: number, nz: number, fc: FramePrecompute): number {
-  const d1 = evalSdfFast(x + nx * 0.12, y + ny * 0.12, z + nz * 0.12, fc, false);
+  const d1 = evalBodyHairDistOnly(x + nx * 0.12, y + ny * 0.12, z + nz * 0.12, fc);
   const occ = Math.max(0, 0.12 - d1) * 1.95;
   return clamp(0.86 + ny * 0.14 - occ * 1.45, 0.30, 1);
 }
 
 /**
- * Fast 2-tap SDF raymarched self-shadowing toward key light.
+ * Fast 1-tap SDF raymarched self-shadowing toward key light.
  */
 function calcSoftShadow(
   ox: number,
@@ -688,16 +727,9 @@ function calcSoftShadow(
   lz: number,
   fc: FramePrecompute
 ): number {
-  let res = 1.0;
-  let t = 0.15;
-  for (let i = 0; i < 2; i++) {
-    const h = evalSdfFast(ox + lx * t, oy + ly * t, oz + lz * t, fc);
-    if (h < 0.015) return 0.38;
-    const penumbra = (3.8 * h) / t;
-    if (penumbra < res) res = penumbra;
-    t += clamp(h, 0.20, 0.40);
-  }
-  return clamp(res, 0.38, 1.0);
+  const h = evalBodyHairDistOnly(ox + lx * 0.24, oy + ly * 0.24, oz + lz * 0.24, fc);
+  if (h < 0.015) return 0.42;
+  return clamp((3.6 * h) / 0.24, 0.42, 1.0);
 }
 
 function mapLuminanceToChar(lum: number, ramp: string, dither: number): string {
@@ -909,7 +941,7 @@ function shadeHitCell(
   // SOLID sculpted body/hair/wing: 1-tap AO + 2-tap Soft Shadow + Rim Fresnel + Blinn-Phong
   const ao = calcAOFast(hx, hy, hz, nX, nY, nZ, fc);
   const shadow =
-    diffRaw > 0.16 && ao > 0.42 && (hitMat === MAT_BODY || hitMat === MAT_HAIR)
+    diffRaw > 0.24 && ao > 0.48 && (hitMat === MAT_BODY || hitMat === MAT_HAIR)
       ? calcSoftShadow(hx, hy, hz, keyX, keyY, keyZ, fc)
       : 1.0;
   const diff = diffRaw * shadow;
@@ -1012,6 +1044,7 @@ export function renderAscii3DFrame(params: Ascii3DParams): Ascii3DFrame {
 
       let hit = false;
       let t = 0.8;
+      let hitD = 0;
       let hitMat = MAT_BG;
 
       if (disc >= 0) {
@@ -1029,14 +1062,15 @@ export function renderAscii3DFrame(params: Ascii3DParams): Ascii3DFrame {
         }
         if (tStart <= tEnd) {
           t = tStart;
-          for (let step = 0; step < 16; step++) {
+          for (let step = 0; step < 13; step++) {
             const d = evalSdfFast(camX + rdx * t, camY + rdy * t, camZ + rdz * t, fc);
-            if (d < 0.019) {
+            if (d < 0.022) {
               hit = true;
+              hitD = d;
               hitMat = lastHitMat;
               break;
             }
-            t += d * 0.99;
+            t += d * 1.02;
             if (t > tEnd) break;
           }
         }
@@ -1077,7 +1111,7 @@ export function renderAscii3DFrame(params: Ascii3DParams): Ascii3DFrame {
         const hx = camX + rdx * t;
         const hy = camY + rdy * t;
         const hz = camZ + rdz * t;
-        calcNormalFastVoid(hx, hy, hz, fc, hitMat);
+        calcNormalFastVoid(hx, hy, hz, fc, hitMat, hitD);
         const nX = normX;
         const nY = normY;
         const nZ = normZ;

@@ -1,6 +1,6 @@
 import type { ExpressionMood, EyeState, MouthViseme } from '../types/hermes';
 import { evaluateNaturalBlinkCurve } from './asciiPortraitEngine';
-import { BLUE_NOISE_8X8_RANKS } from './brailleCanvasRaster';
+import { BLUE_NOISE_16X16_RANKS } from './brailleCanvasRaster';
 import {
   NEUTRAL_IDLE_POSE,
   evaluateIdleActionStep,
@@ -264,8 +264,8 @@ export interface BrailleShapeFrame {
 }
 
 const BAYER_THRESH = Float32Array.from(
-  BLUE_NOISE_8X8_RANKS,
-  (rank) => 0.13 + ((rank + 0.5) / 64) * 0.69
+  BLUE_NOISE_16X16_RANKS,
+  (rank) => 0.13 + ((rank + 0.5) / 256) * 0.69
 );
 
 function clamp(v: number, min: number, max: number): number {
@@ -674,12 +674,15 @@ function sdTriangle(
   const v2x = px - p2x;
   const v2y = py - p2y;
 
-  const pq0x = v0x - e0x * clamp((v0x * e0x + v0y * e0y) / (e0x * e0x + e0y * e0y || 1), 0, 1);
-  const pq0y = v0y - e0y * clamp((v0x * e0x + v0y * e0y) / (e0x * e0x + e0y * e0y || 1), 0, 1);
-  const pq1x = v1x - e1x * clamp((v1x * e1x + v1y * e1y) / (e1x * e1x + e1y * e1y || 1), 0, 1);
-  const pq1y = v1y - e1y * clamp((v1x * e1x + v1y * e1y) / (e1x * e1x + e1y * e1y || 1), 0, 1);
-  const pq2x = v2x - e2x * clamp((v2x * e2x + v2y * e2y) / (e2x * e2x + e2y * e2y || 1), 0, 1);
-  const pq2y = v2y - e2y * clamp((v2x * e2x + v2y * e2y) / (e2x * e2x + e2y * e2y || 1), 0, 1);
+  const t0 = clamp((v0x * e0x + v0y * e0y) / (e0x * e0x + e0y * e0y || 1), 0, 1);
+  const t1 = clamp((v1x * e1x + v1y * e1y) / (e1x * e1x + e1y * e1y || 1), 0, 1);
+  const t2 = clamp((v2x * e2x + v2y * e2y) / (e2x * e2x + e2y * e2y || 1), 0, 1);
+  const pq0x = v0x - e0x * t0;
+  const pq0y = v0y - e0y * t0;
+  const pq1x = v1x - e1x * t1;
+  const pq1y = v1y - e1y * t1;
+  const pq2x = v2x - e2x * t2;
+  const pq2y = v2y - e2y * t2;
 
   const s = Math.sign(e0x * e2y - e0y * e2x);
   const d0 = pq0x * pq0x + pq0y * pq0y;
@@ -1149,6 +1152,10 @@ const SHAPE_CODES: Record<BrailleShapeKind, number> = {
   trapezoid: 7,
   blob: 8,
 };
+
+const SHAPE_MIN_X = new Float32Array([-0.78, -0.88, -0.73, -0.75, -0.75, -0.75, -0.67, -0.65, -0.75]);
+const SHAPE_MAX_X = new Float32Array([0.73, 0.88, 0.73, 0.75, 0.75, 0.75, 0.71, 0.65, 0.75]);
+const SHAPE_MIN_Y = new Float32Array([-0.74, -0.85, -0.82, -0.84, -0.86, -0.78, -0.74, -0.84, -0.85]);
 
 /**
  * Signed distance for each of the 9 anime portrait bust variations in [-1, 1] space.
@@ -2102,22 +2109,34 @@ export function renderBrailleShape(params: BrailleShapeRenderParams): BrailleSha
   const invScaleX = 1 / scaleX;
   const invScaleY = 1 / scaleY;
   const headShiftX = pose.headX * 0.5 + idleBreathSwayX;
-  const minBoundX = hasDynamicOverlay ? -0.94 : shape === 'star' ? -0.88 : -0.78;
-  const maxBoundX = hasDynamicOverlay ? 0.94 : shape === 'star' ? 0.88 : 0.78;
-  const minBoundY = hasDynamicOverlay ? -0.88 : -0.84;
+  const shapeCode = SHAPE_CODES[shape];
+  const minBoundX = hasDynamicOverlay ? -0.94 : SHAPE_MIN_X[shapeCode];
+  const maxBoundX = hasDynamicOverlay ? 0.94 : SHAPE_MAX_X[shapeCode];
+  const minBoundY = hasDynamicOverlay ? -0.88 : SHAPE_MIN_Y[shapeCode];
 
   const thinkHaloAmt = motion?.thinkHalo !== undefined ? motion.thinkHalo : isThinking ? 1 : 0;
   const hasThinkHalo = thinkHaloAmt > 0.02;
-  const orbitBase = time * 2.1;
-  const ox0 = Math.cos(orbitBase) * 0.52;
-  const oy0 = -0.58 + Math.sin(orbitBase) * 0.10;
-  const og0 = (0.78 + 0.20 * Math.sin(time * 4.5)) * thinkHaloAmt;
-  const ox1 = Math.cos(orbitBase + 2.0943951) * 0.52;
-  const oy1 = -0.58 + Math.sin(orbitBase + 2.0943951) * 0.10;
-  const og1 = (0.78 + 0.20 * Math.sin(time * 4.5 + 1)) * thinkHaloAmt;
-  const ox2 = Math.cos(orbitBase + 4.1887902) * 0.52;
-  const oy2 = -0.58 + Math.sin(orbitBase + 4.1887902) * 0.10;
-  const og2 = (0.78 + 0.20 * Math.sin(time * 4.5 + 2)) * thinkHaloAmt;
+  let ox0 = 0;
+  let oy0 = 0;
+  let og0 = 0;
+  let ox1 = 0;
+  let oy1 = 0;
+  let og1 = 0;
+  let ox2 = 0;
+  let oy2 = 0;
+  let og2 = 0;
+  if (hasThinkHalo) {
+    const orbitBase = time * 2.1;
+    ox0 = Math.cos(orbitBase) * 0.52;
+    oy0 = -0.58 + Math.sin(orbitBase) * 0.10;
+    og0 = (0.78 + 0.20 * Math.sin(time * 4.5)) * thinkHaloAmt;
+    ox1 = Math.cos(orbitBase + 2.0943951) * 0.52;
+    oy1 = -0.58 + Math.sin(orbitBase + 2.0943951) * 0.10;
+    og1 = (0.78 + 0.20 * Math.sin(time * 4.5 + 1)) * thinkHaloAmt;
+    ox2 = Math.cos(orbitBase + 4.1887902) * 0.52;
+    oy2 = -0.58 + Math.sin(orbitBase + 4.1887902) * 0.10;
+    og2 = (0.78 + 0.20 * Math.sin(time * 4.5 + 2)) * thinkHaloAmt;
+  }
 
   const speakHaloAmt = motion?.speakHalo !== undefined ? motion.speakHalo : isSpeaking && energy > 0.14 ? 1 : 0;
   const hasSpeakRipple = speakHaloAmt > 0.02;
@@ -2143,19 +2162,12 @@ export function renderBrailleShape(params: BrailleShapeRenderParams): BrailleSha
   const dxStepCos = dxStep * cosT;
   const dxStepSin = dxStep * sinT;
   const nxBaseStart = (((sxStart + 0.5) * invSubW) * 2 - 1) * invScaleX - headShiftX;
-  const hasHairLag = hairLag !== 0;
   const hasHaloFloat = haloFloat !== 0 && shape === 'trapezoid';
   const hasEarTwitch = earTwitch !== 0;
   const collarBreathBoost = breath * 1.4;
 
-  let activeMinX = subW;
-  let activeMaxX = -1;
-  let activeMinY = subH;
-  let activeMaxY = -1;
-
   const overlayFade = motion ? clamp01(motion.idle.envelope * 1.15) : 1;
   const rotYMargin = Math.abs(sinT) * 0.95 + Math.abs(earTwitch) * 0.10 + Math.abs(haloFloat) + 0.04;
-  const shapeCode = SHAPE_CODES[shape];
   const accCode = ACCESSORY_CODES[profile.accessory];
   const accHasLower = accCode === 3 || accCode === 6 || accCode === 8;
   const partCode =
@@ -2178,10 +2190,339 @@ export function renderBrailleShape(params: BrailleShapeRenderParams): BrailleSha
   const profChinY = profile.chinY;
   const profEyeY = profile.eyeY;
   const profBangBase = profile.bangBottomBase;
+  const profBangFastY = profBangBase + 0.098;
   const profShineY = profile.shineY;
   const headCrownShift = pose.headX * 1.4;
-  const hairWaveDrift = 0;
   const hasHandPose = pose.hand !== 'none';
+
+  const rc = shapeRasterCtx;
+  rc.subW = subW;
+  rc.subH = subH;
+  rc.shape = shape;
+  rc.shapeCode = shapeCode;
+  rc.profile = profile;
+  rc.fp = fp;
+  rc.pose = pose;
+  rc.invSubH = invSubH;
+  rc.invScaleY = invScaleY;
+  rc.bounceY = bounceY;
+  rc.pivotY = pivotY;
+  rc.cosT = cosT;
+  rc.sinT = sinT;
+  rc.sxStart = sxStart;
+  rc.sxEnd = sxEnd;
+  rc.nxBaseStart = nxBaseStart;
+  rc.dxStepCos = dxStepCos;
+  rc.dxStepSin = dxStepSin;
+  rc.minBoundX = minBoundX;
+  rc.maxBoundX = maxBoundX;
+  rc.minBoundY = minBoundY;
+  rc.rotYMargin = rotYMargin;
+  rc.hasHaloFloat = hasHaloFloat;
+  rc.haloFloat = haloFloat;
+  rc.hasEarTwitch = hasEarTwitch;
+  rc.earTwitch = earTwitch;
+  rc.hasDynamicOverlay = hasDynamicOverlay;
+  rc.hasHandPose = hasHandPose;
+  rc.overlayFade = overlayFade;
+  rc.mouthXBase = mouthXBase;
+  rc.hasThinkHalo = hasThinkHalo;
+  rc.ox0 = ox0;
+  rc.oy0 = oy0;
+  rc.og0 = og0;
+  rc.ox1 = ox1;
+  rc.oy1 = oy1;
+  rc.og1 = og1;
+  rc.ox2 = ox2;
+  rc.oy2 = oy2;
+  rc.og2 = og2;
+  rc.hasSpeakRipple = hasSpeakRipple;
+  rc.rInner = rInner;
+  rc.rOuter = rOuter;
+  rc.arcFadeA = arcFadeA;
+  rc.arcFadeB = arcFadeB;
+  rc.speakRippleGain = speakRippleGain;
+  rc.earLOff = earLOff;
+  rc.earROff = earROff;
+  rc.ahogeY = ahogeY;
+  rc.hoodL = hoodL;
+  rc.hoodSx = hoodSx;
+  rc.haloSpin = haloSpin;
+  rc.faceMinX = faceMinX;
+  rc.faceMaxX = faceMaxX;
+  rc.bangMinY = bangMinY;
+  rc.faceMaxY = faceMaxY;
+  rc.faceShiftX = faceShiftX;
+  rc.faceShiftY = faceShiftY;
+  rc.profFaceCx = profFaceCx;
+  rc.profChinY = profChinY;
+  rc.profEyeY = profEyeY;
+  rc.profBangBase = profBangBase;
+  rc.profBangFastY = profBangFastY;
+  rc.profShineY = profShineY;
+  rc.partCode = partCode;
+  rc.turn = turn;
+  rc.turnSign = turnSign;
+  rc.collarBreathBoost = collarBreathBoost;
+  rc.headCrownShift = headCrownShift;
+  rc.accCode = accCode;
+  rc.accHasLower = accHasLower;
+
+  rasterizeShapeSubpixels(subLum, rc);
+
+  const subLumOut = new Uint8Array(subW * rows * 4);
+  packBrailleSubpixelsToFrame(
+    subLum,
+    subW,
+    cols,
+    rows,
+    rc.activeMinX,
+    rc.activeMaxX,
+    rc.activeMinY,
+    rc.activeMaxY,
+    rowChars,
+    lines,
+    cells,
+    subLumOut
+  );
+  return { cols, rows, lines, cells, subLum: subLumOut };
+}
+
+interface ShapeRasterContext {
+  subW: number;
+  subH: number;
+  shape: BrailleShapeKind;
+  shapeCode: number;
+  profile: AnimeFaceProfile;
+  fp: ShapeFacePrecompute;
+  pose: IdlePoseDeltas;
+  invSubH: number;
+  invScaleY: number;
+  bounceY: number;
+  pivotY: number;
+  cosT: number;
+  sinT: number;
+  sxStart: number;
+  sxEnd: number;
+  nxBaseStart: number;
+  dxStepCos: number;
+  dxStepSin: number;
+  minBoundX: number;
+  maxBoundX: number;
+  minBoundY: number;
+  rotYMargin: number;
+  hasHaloFloat: boolean;
+  haloFloat: number;
+  hasEarTwitch: boolean;
+  earTwitch: number;
+  hasDynamicOverlay: boolean;
+  hasHandPose: boolean;
+  overlayFade: number;
+  mouthXBase: number;
+  hasThinkHalo: boolean;
+  ox0: number;
+  oy0: number;
+  og0: number;
+  ox1: number;
+  oy1: number;
+  og1: number;
+  ox2: number;
+  oy2: number;
+  og2: number;
+  hasSpeakRipple: boolean;
+  rInner: number;
+  rOuter: number;
+  arcFadeA: number;
+  arcFadeB: number;
+  speakRippleGain: number;
+  earLOff: number;
+  earROff: number;
+  ahogeY: number;
+  hoodL: number;
+  hoodSx: number;
+  haloSpin: number;
+  faceMinX: number;
+  faceMaxX: number;
+  bangMinY: number;
+  faceMaxY: number;
+  faceShiftX: number;
+  faceShiftY: number;
+  profFaceCx: number;
+  profChinY: number;
+  profEyeY: number;
+  profBangBase: number;
+  profBangFastY: number;
+  profShineY: number;
+  partCode: number;
+  turn: number;
+  turnSign: number;
+  collarBreathBoost: number;
+  headCrownShift: number;
+  accCode: number;
+  accHasLower: boolean;
+  activeMinX: number;
+  activeMaxX: number;
+  activeMinY: number;
+  activeMaxY: number;
+}
+
+const shapeRasterCtx: ShapeRasterContext = {
+  subW: 0,
+  subH: 0,
+  shape: 'clover',
+  shapeCode: 0,
+  profile: STATIC_FACE_PROFILES.clover,
+  fp: null as unknown as ShapeFacePrecompute,
+  pose: NEUTRAL_IDLE_POSE,
+  invSubH: 0,
+  invScaleY: 1,
+  bounceY: 0,
+  pivotY: 0.14,
+  cosT: 1,
+  sinT: 0,
+  sxStart: 0,
+  sxEnd: 0,
+  nxBaseStart: 0,
+  dxStepCos: 0,
+  dxStepSin: 0,
+  minBoundX: -0.78,
+  maxBoundX: 0.78,
+  minBoundY: -0.84,
+  rotYMargin: 0.04,
+  hasHaloFloat: false,
+  haloFloat: 0,
+  hasEarTwitch: false,
+  earTwitch: 0,
+  hasDynamicOverlay: false,
+  hasHandPose: false,
+  overlayFade: 1,
+  mouthXBase: 0,
+  hasThinkHalo: false,
+  ox0: 0,
+  oy0: 0,
+  og0: 0,
+  ox1: 0,
+  oy1: 0,
+  og1: 0,
+  ox2: 0,
+  oy2: 0,
+  og2: 0,
+  hasSpeakRipple: false,
+  rInner: 0.5,
+  rOuter: 0.56,
+  arcFadeA: 1,
+  arcFadeB: 1,
+  speakRippleGain: 0,
+  earLOff: 0,
+  earROff: 0,
+  ahogeY: 0,
+  hoodL: 0,
+  hoodSx: 0,
+  haloSpin: 0,
+  faceMinX: 0,
+  faceMaxX: 0,
+  bangMinY: 0,
+  faceMaxY: 0,
+  faceShiftX: 0,
+  faceShiftY: 0,
+  profFaceCx: 0,
+  profChinY: 0,
+  profEyeY: 0,
+  profBangBase: 0,
+  profBangFastY: 0,
+  profShineY: 0,
+  partCode: 0,
+  turn: 0,
+  turnSign: 1,
+  collarBreathBoost: 0,
+  headCrownShift: 0,
+  accCode: 0,
+  accHasLower: false,
+  activeMinX: 0,
+  activeMaxX: -1,
+  activeMinY: 0,
+  activeMaxY: -1,
+};
+
+function rasterizeShapeSubpixels(subLum: Float32Array, rc: ShapeRasterContext): void {
+  const {
+    subW,
+    subH,
+    shape,
+    shapeCode,
+    profile,
+    fp,
+    pose,
+    invSubH,
+    invScaleY,
+    bounceY,
+    pivotY,
+    cosT,
+    sinT,
+    sxStart,
+    sxEnd,
+    nxBaseStart,
+    dxStepCos,
+    dxStepSin,
+    minBoundX,
+    maxBoundX,
+    minBoundY,
+    rotYMargin,
+    hasHaloFloat,
+    haloFloat,
+    hasEarTwitch,
+    earTwitch,
+    hasDynamicOverlay,
+    hasHandPose,
+    overlayFade,
+    mouthXBase,
+    hasThinkHalo,
+    ox0,
+    oy0,
+    og0,
+    ox1,
+    oy1,
+    og1,
+    ox2,
+    oy2,
+    og2,
+    hasSpeakRipple,
+    rInner,
+    rOuter,
+    arcFadeA,
+    arcFadeB,
+    speakRippleGain,
+    earLOff,
+    earROff,
+    ahogeY,
+    hoodL,
+    hoodSx,
+    haloSpin,
+    faceMinX,
+    faceMaxX,
+    bangMinY,
+    faceMaxY,
+    faceShiftX,
+    faceShiftY,
+    profFaceCx,
+    profChinY,
+    profEyeY,
+    profBangBase,
+    profBangFastY,
+    profShineY,
+    partCode,
+    turn,
+    turnSign,
+    collarBreathBoost,
+    headCrownShift,
+    accCode,
+    accHasLower,
+  } = rc;
+
+  let activeMinX = subW;
+  let activeMaxX = -1;
+  let activeMinY = subH;
+  let activeMaxY = -1;
 
   for (let sy = 0; sy < subH; sy++) {
     const nyRaw = ((sy + 0.5) * invSubH) * 2 - 1;
@@ -2209,9 +2550,6 @@ export function renderBrailleShape(params: BrailleShapeRenderParams): BrailleSha
       curBaseX += dxStepCos;
       curBaseY += dxStepSin;
 
-      // Keep Canvas Braille character silhouette rigid around pivot (no horizontal S-bend shear)
-      void hasHairLag;
-
       if (hasHaloFloat && ny < -0.48) ny -= haloFloat;
       if (hasEarTwitch && ny < -0.24) {
         const earZone = smoothstep(-0.24, -0.58, ny);
@@ -2224,69 +2562,55 @@ export function renderBrailleShape(params: BrailleShapeRenderParams): BrailleSha
         continue;
       }
 
-      const hasDyn =
-        hasDynamicOverlay &&
-        evaluateDynamicFeatureInto(nx, ny, shape, pose, profChinY, mouthXBase, overlayFade);
-
-      let statusVfxLum = 0;
-      if (rowThinkCandidate && ny < -0.38 && ny > -0.78) {
-        const d0x = nx - ox0;
-        const d0y = ny - oy0;
-        const sq0 = d0x * d0x + d0y * d0y;
-        if (sq0 < 0.003136) {
-          statusVfxLum = Math.max(statusVfxLum, clamp01(1 - (Math.sqrt(sq0) - 0.032) / 0.024) * og0);
-        }
-        const d1x = nx - ox1;
-        const d1y = ny - oy1;
-        const sq1 = d1x * d1x + d1y * d1y;
-        if (sq1 < 0.003136) {
-          statusVfxLum = Math.max(statusVfxLum, clamp01(1 - (Math.sqrt(sq1) - 0.032) / 0.024) * og1);
-        }
-        const d2x = nx - ox2;
-        const d2y = ny - oy2;
-        const sq2 = d2x * d2x + d2y * d2y;
-        if (sq2 < 0.003136) {
-          statusVfxLum = Math.max(statusVfxLum, clamp01(1 - (Math.sqrt(sq2) - 0.032) / 0.024) * og2);
-        }
-      }
-      if (rowSpeakCandidate && ny > -0.18 && ny < 0.34 && (nx > 0.48 || nx < -0.48)) {
-        const absX = nx < 0 ? -nx : nx;
-        if (absX > 0.48 && absX < 0.84) {
-          const rx = nx * 0.92;
-          const ry = (ny - 0.06) * 1.15;
-          const radSq = rx * rx + ry * ry;
-          if (radSq > 0.22 && radSq < 0.56) {
-            const rad = Math.sqrt(radSq);
-            const bandW = 0.016;
-            const da = Math.abs(rad - rInner);
-            const db = Math.abs(rad - rOuter);
-            const ringA = da < bandW ? (1 - da / bandW) * arcFadeA : 0;
-            const ringB = db < bandW ? (1 - db / bandW) * arcFadeB : 0;
-            if (ringA + ringB > 0) {
-              const vFade = 1 - smoothstep(0.14, 0.28, Math.abs(ny - 0.06));
-              statusVfxLum = Math.max(statusVfxLum, (ringA + ringB) * vFade * speakRippleGain);
-            }
-          }
-        }
-      }
-
       const d = evalShapeSdfDirect(shapeCode, nx, ny, earLOff, earROff, ahogeY, hoodL, hoodSx, haloSpin);
-      if (d > 0.030) {
-        const baseOut = hasDyn ? dynLumOut * dynCovOut : 0;
-        const vOut = baseOut > statusVfxLum ? baseOut : statusVfxLum;
-        subLum[rowOff + sx] = vOut;
-        if (vOut > 0.01) {
-          rowHasContent = true;
-          if (sx < activeMinX) activeMinX = sx;
-          if (sx > activeMaxX) activeMaxX = sx;
-        }
-        continue;
-      }
-
-      const edgeCov = d < -0.038 ? 1 : clamp(1 - (d + 0.004) / 0.034, 0, 1);
+      const edgeCov = d > 0.030 ? 0 : d < -0.038 ? 1 : clamp(1 - (d + 0.004) / 0.034, 0, 1);
       const bottomFade = ny > 0.72 ? clamp01(1 - (ny - 0.72) / 0.12) : 1;
       const alphaCov = edgeCov * bottomFade;
       if (alphaCov <= 0.01) {
+        let statusVfxLum = 0;
+        if (rowThinkCandidate && ny < -0.38 && ny > -0.78) {
+          const d0x = nx - ox0;
+          const d0y = ny - oy0;
+          const sq0 = d0x * d0x + d0y * d0y;
+          if (sq0 < 0.003136) {
+            statusVfxLum = Math.max(statusVfxLum, clamp01(1 - (Math.sqrt(sq0) - 0.032) / 0.024) * og0);
+          }
+          const d1x = nx - ox1;
+          const d1y = ny - oy1;
+          const sq1 = d1x * d1x + d1y * d1y;
+          if (sq1 < 0.003136) {
+            statusVfxLum = Math.max(statusVfxLum, clamp01(1 - (Math.sqrt(sq1) - 0.032) / 0.024) * og1);
+          }
+          const d2x = nx - ox2;
+          const d2y = ny - oy2;
+          const sq2 = d2x * d2x + d2y * d2y;
+          if (sq2 < 0.003136) {
+            statusVfxLum = Math.max(statusVfxLum, clamp01(1 - (Math.sqrt(sq2) - 0.032) / 0.024) * og2);
+          }
+        }
+        if (rowSpeakCandidate && ny > -0.18 && ny < 0.34 && (nx > 0.48 || nx < -0.48)) {
+          const absX = nx < 0 ? -nx : nx;
+          if (absX > 0.48 && absX < 0.84) {
+            const rx = nx * 0.92;
+            const ry = (ny - 0.06) * 1.15;
+            const radSq = rx * rx + ry * ry;
+            if (radSq > 0.22 && radSq < 0.56) {
+              const rad = Math.sqrt(radSq);
+              const bandW = 0.016;
+              const da = Math.abs(rad - rInner);
+              const db = Math.abs(rad - rOuter);
+              const ringA = da < bandW ? (1 - da / bandW) * arcFadeA : 0;
+              const ringB = db < bandW ? (1 - db / bandW) * arcFadeB : 0;
+              if (ringA + ringB > 0) {
+                const vFade = 1 - smoothstep(0.14, 0.28, Math.abs(ny - 0.06));
+                statusVfxLum = Math.max(statusVfxLum, (ringA + ringB) * vFade * speakRippleGain);
+              }
+            }
+          }
+        }
+        const hasDyn =
+          hasDynamicOverlay &&
+          evaluateDynamicFeatureInto(nx, ny, shape, pose, profChinY, mouthXBase, overlayFade);
         const baseOut = hasDyn ? dynLumOut * dynCovOut : 0;
         const vOut = baseOut > statusVfxLum ? baseOut : statusVfxLum;
         subLum[rowOff + sx] = vOut;
@@ -2297,6 +2621,11 @@ export function renderBrailleShape(params: BrailleShapeRenderParams): BrailleSha
         }
         continue;
       }
+
+      const hasDyn =
+        hasDynamicOverlay &&
+        hasHandPose &&
+        evaluateDynamicFeatureInto(nx, ny, shape, pose, profChinY, mouthXBase, overlayFade);
 
       rowHasContent = true;
       if (sx < activeMinX) activeMinX = sx;
@@ -2308,19 +2637,23 @@ export function renderBrailleShape(params: BrailleShapeRenderParams): BrailleSha
       if (nx > faceMinX && nx < faceMaxX && ny > bangMinY && ny < faceMaxY) {
         dFace = evaluateAnimeFaceDist(profile, nx - faceShiftX, ny - faceShiftY);
         if (dFace < 0.05) {
-          const dxFace = nx - profFaceCx;
-          if (partCode === 0) {
-            bangBottom += -0.052 / (1 + dxFace * dxFace * 42) + 0.022 * Math.cos(nx * 18);
-          } else if (partCode === 1) {
-            bangBottom += -0.072 * clamp(dxFace * turnSign + 0.12, -0.35, 0.35) + 0.018 * Math.sin(nx * 16);
-          } else if (partCode === 2) {
-            bangBottom += 0.028 * Math.cos(dxFace * 20) - 0.012;
-          } else if (partCode === 3) {
-            bangBottom += 0.012 * Math.sin(nx * 12) + (Math.abs(dxFace) < 0.10 ? 0.014 : 0);
+          if (ny >= profBangFastY) {
+            inFace = dFace < 0;
           } else {
-            bangBottom += 0.024 * Math.sin(dxFace * 20) + (Math.abs(dxFace) < 0.07 ? -0.026 : 0);
+            const dxFace = nx - profFaceCx;
+            if (partCode === 0) {
+              bangBottom += -0.052 / (1 + dxFace * dxFace * 42) + 0.022 * Math.cos(nx * 18);
+            } else if (partCode === 1) {
+              bangBottom += -0.072 * clamp(dxFace * turnSign + 0.12, -0.35, 0.35) + 0.018 * Math.sin(nx * 16);
+            } else if (partCode === 2) {
+              bangBottom += 0.028 * Math.cos(dxFace * 20) - 0.012;
+            } else if (partCode === 3) {
+              bangBottom += 0.012 * Math.sin(nx * 12) + (Math.abs(dxFace) < 0.10 ? 0.014 : 0);
+            } else {
+              bangBottom += 0.024 * Math.sin(dxFace * 20) + (Math.abs(dxFace) < 0.07 ? -0.026 : 0);
+            }
+            inFace = dFace < 0 && ny > bangBottom;
           }
-          inFace = dFace < 0 && ny > bangBottom;
         }
       }
 
@@ -2362,7 +2695,7 @@ export function renderBrailleShape(params: BrailleShapeRenderParams): BrailleSha
       } else {
         const isOuterRim = d > -0.068;
         const rimBoost = isOuterRim ? clamp01(1 + d / 0.068) * 0.48 : 0;
-        const waveRaw = nx * 5.729578 - ny * 1.2732395 + hairWaveDrift;
+        const waveRaw = nx * 5.729578 - ny * 1.2732395;
         const tw = waveRaw - Math.floor(waveRaw);
         const strandVal = tw < 0.5 ? tw * 4 - 1 : 3 - tw * 4;
         const strandShade = strandVal > 0 ? 0.052 * strandVal : 0;
@@ -2413,22 +2746,10 @@ export function renderBrailleShape(params: BrailleShapeRenderParams): BrailleSha
     }
   }
 
-  const subLumOut = new Uint8Array(subW * rows * 4);
-  packBrailleSubpixelsToFrame(
-    subLum,
-    subW,
-    cols,
-    rows,
-    activeMinX,
-    activeMaxX,
-    activeMinY,
-    activeMaxY,
-    rowChars,
-    lines,
-    cells,
-    subLumOut
-  );
-  return { cols, rows, lines, cells, subLum: subLumOut };
+  rc.activeMinX = activeMinX;
+  rc.activeMaxX = activeMaxX;
+  rc.activeMinY = activeMinY;
+  rc.activeMaxY = activeMaxY;
 }
 
 function packBrailleSubpixelsToFrame(
@@ -2474,10 +2795,10 @@ function packBrailleSubpixelsToFrame(
     const r1 = r0 + subW;
     const r2 = r1 + subW;
     const r3 = r2 + subW;
-    const bRow0 = (syBase & 7) << 3;
-    const bRow1 = ((syBase + 1) & 7) << 3;
-    const bRow2 = ((syBase + 2) & 7) << 3;
-    const bRow3 = ((syBase + 3) & 7) << 3;
+    const bRow0 = (syBase & 15) << 4;
+    const bRow1 = ((syBase + 1) & 15) << 4;
+    const bRow2 = ((syBase + 2) & 15) << 4;
+    const bRow3 = ((syBase + 3) & 15) << 4;
 
     for (let c = cLo; c <= cHi; c++) {
       const c2 = c * 2;
@@ -2497,8 +2818,8 @@ function packBrailleSubpixelsToFrame(
         continue;
       }
 
-      const bx0 = c2 & 7;
-      const bx1 = (c2 + 1) & 7;
+      const bx0 = c2 & 15;
+      const bx1 = bx0 + 1;
       let bits = 0;
       if (l00 > BAYER_THRESH[bRow0 + bx0]) {
         bits |= 0x01;
