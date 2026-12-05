@@ -61,7 +61,7 @@ export const BRAILLE_SHAPE_CATALOG: BrailleShapeMeta[] = [
     defaultTint: 'pink',
     defaultEyeStyle: 'open',
     tagline: 'Launch runner',
-    defaultAgentPersona: 'High-energy release and save_page builder running fast launch turns.',
+    defaultAgentPersona: 'High-energy release and page builder running fast launch turns.',
   },
   {
     kind: 'ghost',

@@ -19,7 +19,7 @@ export type UiFontPreset = 'jakarta' | 'mono' | 'display' | 'system';
 export type UiSidebarPosition = 'left' | 'right';
 export type UiComposerStyle = 'docked' | 'floating' | 'minimal';
 export type UiDensity = 'compact' | 'comfortable' | 'airy';
-export type UiPanelView = 'home' | 'canvas' | 'voice' | 'queue' | 'cli';
+export type UiPanelView = 'home' | 'canvas' | 'voice';
 
 export interface UiCustomizationConfig {
   // Palette & surface styling
@@ -514,7 +514,7 @@ const VALID_FONT_PRESETS = new Set<UiFontPreset>(['jakarta', 'mono', 'display', 
 const VALID_SIDEBAR_POSITIONS = new Set<UiSidebarPosition>(['left', 'right']);
 const VALID_COMPOSER_STYLES = new Set<UiComposerStyle>(['docked', 'floating', 'minimal']);
 const VALID_DENSITIES = new Set<UiDensity>(['compact', 'comfortable', 'airy']);
-const VALID_VIEWS = new Set<UiPanelView>(['home', 'canvas', 'voice', 'queue', 'cli']);
+const VALID_VIEWS = new Set<UiPanelView>(['home', 'canvas', 'voice']);
 const VALID_BRAILLE_PROFILES = new Set<BrailleDotProfile>(['crisp', 'balanced', 'phosphor']);
 const VALID_HORIZON_STYLES = new Set<BrailleHorizonStyle>(['silk', 'peaks', 'pulse']);
 const VALID_MOODS = new Set<ExpressionMood>([
@@ -1130,17 +1130,11 @@ export function parseNaturalUiIntent(
   }
 
   // Active view navigation
-  if (/\b(open|switch\s+to|show|go\s+to)\b.*\bcanvas\b/i.test(lower)) {
+  if (/\b(open|switch\s+to|show|go\s+to)\b.*\b(canvas|studio|companions)\b/i.test(lower)) {
     patch.activeView = 'canvas';
     mark();
   } else if (/\b(open|switch\s+to|show|go\s+to)\b.*\b(thread|transcript|chat\s*log)\b/i.test(lower)) {
     patch.activeView = 'voice';
-    mark();
-  } else if (/\b(open|switch\s+to|show|go\s+to)\b.*\b(queue|approvals)\b/i.test(lower)) {
-    patch.activeView = 'queue';
-    mark();
-  } else if (/\b(open|switch\s+to|show|go\s+to)\b.*\bcli\b/i.test(lower)) {
-    patch.activeView = 'cli';
     mark();
   } else if (/\b(go\s*home|open\s*home|home\s*view)\b/i.test(lower)) {
     patch.activeView = 'home';

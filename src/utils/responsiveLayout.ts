@@ -41,15 +41,12 @@ export function computeCanvasPopoverAlignment(xPct: number): CanvasPopoverAlign 
  * character presence on taller monitors.
  */
 export function resolveStageHeaderSize(params: {
-  panelView: 'home' | 'canvas' | 'voice' | 'queue' | 'cli';
+  panelView: 'home' | 'canvas' | 'voice';
   viewportHeightPx: number;
 }): StageHeaderSize {
   const { panelView, viewportHeightPx } = params;
   if (panelView === 'home') return 'full';
   if (panelView === 'canvas') return 'strip';
-  if (panelView === 'queue' || panelView === 'cli') {
-    return viewportHeightPx >= 860 ? 'compact' : 'strip';
-  }
-  // Thread view: keep compact portrait on >=780px height, slim strip on very short windows
+  // Thread view: keep compact portrait on >=700px height, slim strip on very short windows
   return viewportHeightPx >= 700 ? 'compact' : 'strip';
 }

@@ -1,55 +1,51 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  FileText,
-  FolderGit2,
-  LayoutGrid,
-  Maximize2,
-  Pin,
+  ArrowUp,
+  ArrowUpRight,
+  Mic,
+  MicOff,
+  Plus,
+  RotateCcw,
+  Search,
+  Smile,
   Sparkles,
-  StickyNote,
+  Trash2,
   X,
-  ZoomIn,
-  ZoomOut,
 } from 'lucide-react';
 import type {
   ApprovalCard,
   ChannelId,
+  ExpressionMood,
   HermesAgentSession,
   HermesProfileSummary,
   MouthViseme,
   TerminalEntry,
   VoiceState,
 } from '../types/hermes';
+import { amplitudeToViseme } from '../utils/asciiCharacter';
 import type { BrailleDotProfile } from '../utils/brailleCanvasRaster';
 import type { BrailleHorizonStyle } from '../utils/brailleFieldEngine';
 import {
-  CANVAS_ZOOM_BOUNDS,
-  DEFAULT_CANVAS_VIEWPORT,
-  arrangeSessionsFormation,
-  clampCanvasPan,
-  clampCanvasPosition,
-  clampPinPosition,
-  filterCanvasSessions,
-  findOpenPinSpot,
-  isDotAutonomous,
-  zoomViewportAroundPoint,
+  BRAILLE_SHAPE_CATALOG,
+  BRAILLE_TINT_PALETTE,
+  type BrailleShapeKind,
+  type BrailleShapeMeta,
+} from '../utils/brailleShapesEngine';
+import {
+  formatCanvasDotLabel,
   type CanvasFormationPreset,
   type CanvasPin,
-  type CanvasPinKind,
   type CanvasSession,
-  type CanvasSessionFilter,
-  type CanvasViewport,
 } from '../utils/canvasSessions';
 import { AddSessionShapeModal, type CreateDotSessionPayload } from './AddSessionShapeModal';
-import { BrailleHorizonCanvas } from './BrailleHorizonCanvas';
-import { CanvasSessionNode } from './CanvasSessionNode';
-import { EmptyState } from './ui';
+import { BrailleShapeCanvas } from './BrailleShapeCanvas';
+import { StatusPulse } from './ui';
 
 interface BrailleSessionsCanvasProps {
   sessions: CanvasSession[];
   pins: CanvasPin[];
   hermesSessions: HermesAgentSession[];
-  approvals?: ApprovalCard[];
+  approvals: ApprovalCard[];
   thinkingByChannel: Record<string, boolean>;
   speakingChannel: ChannelId | null;
   activeChannel: ChannelId;
@@ -83,23 +79,42 @@ interface BrailleSessionsCanvasProps {
   onToggleListening: () => void;
   onArrangeFormation: (formation: CanvasFormationPreset) => void;
   onCycleSessionMood: (id: string) => void;
-  onResetSession: (channelId: string) => void;
+  onResetSession: (channelId: ChannelId) => void;
   onRemoveSession: (id: string) => void;
   onOpenSessionThread: (session: CanvasSession) => void;
 }
 
-const PIN_ICON: Record<CanvasPinKind, typeof StickyNote> = {
-  repo: FolderGit2,
-  brief: FileText,
-  note: StickyNote,
-  skill: Sparkles,
-};
+const AUDITION_STATES: ReadonlyArray<{
+  id: 'happy' | 'speak' | 'think' | 'calm';
+  label: string;
+  mood: ExpressionMood;
+}> = [
+  { id: 'happy', label: 'Happy', mood: 'happy' },
+  { id: 'speak', label: 'Speak', mood: 'speaking' },
+  { id: 'think', label: 'Think', mood: 'thinking' },
+  { id: 'calm', label: 'Calm', mood: 'neutral' },
+];
+
+function findLatestSessionMessage(
+  entries: readonly TerminalEntry[],
+  channelId: ChannelId
+): TerminalEntry | null {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i];
+    if (
+      e.channelId === channelId &&
+      (e.role === 'hermes' || e.role === 'user') &&
+      e.text.trim().length > 0
+    ) {
+      return e;
+    }
+  }
+  return null;
+}
 
 export function BrailleSessionsCanvas({
   sessions,
-  pins,
   hermesSessions,
-  approvals = [],
   thinkingByChannel,
   speakingChannel,
   activeChannel,
@@ -108,1057 +123,717 @@ export function BrailleSessionsCanvas({
   viseme,
   dotProfile = 'balanced',
   bloom = 0.75,
-  horizonStyle = 'silk',
   speedScale = 1,
   reducedMotionOverride = false,
   profiles = [],
   defaultProfile = 'default',
   onSelectSession,
-  onMoveSession,
   onAddSession,
-  onUpdateDotConfig,
-  onAddPin,
-  onMovePin,
-  onRemovePin,
   onSubmitSessionMessage,
   onToggleListening,
-  onArrangeFormation,
   onCycleSessionMood,
   onResetSession,
   onRemoveSession,
   onOpenSessionThread,
 }: BrailleSessionsCanvasProps) {
-  const stageRef = useRef<HTMLDivElement | null>(null);
+  const studioRef = useRef<HTMLDivElement | null>(null);
   const gazeRef = useRef<{ clientX: number; clientY: number } | null>(null);
-  const lookTargetRef = useRef<{ x: number; y: number } | null>(null);
 
-  const [isAddOpen, setIsAddOpen] = useState(false);
-  const [isPinComposerOpen, setIsPinComposerOpen] = useState(false);
-  const [pinTitle, setPinTitle] = useState('');
-  const [pinDetail, setPinDetail] = useState('');
-  const [pinKind, setPinKind] = useState<CanvasPinKind>('note');
-  const [filterMode, setFilterMode] = useState<CanvasSessionFilter>('all');
-  const [activeFormation, setActiveFormation] = useState<CanvasFormationPreset>('constellation');
-  const [viewport, setViewport] = useState<CanvasViewport>(DEFAULT_CANVAS_VIEWPORT);
-  const [isPanning, setIsPanning] = useState(false);
+  const [addModalOpen, setAddModalOpen] = useState(false);
+  const [showCastDrawer, setShowCastDrawer] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [draftsByChannel, setDraftsByChannel] = useState<Record<string, string>>({});
 
-  const [openChats, setOpenChats] = useState<Record<string, boolean>>({});
-  const [movedFilterPos, setMovedFilterPos] = useState<Record<string, { xPct: number; yPct: number }>>({});
-  const [draggingId, setDraggingId] = useState<string | null>(null);
-  const [dragPreview, setDragPreview] = useState<{ id: string; xPct: number; yPct: number } | null>(
-    null
-  );
-  const [dragPinPreview, setDragPinPreview] = useState<{ id: string; xPct: number; yPct: number } | null>(
-    null
-  );
+  // Interactive Spotlight audition state for the 9-character Braille Cast Showcase
+  const [spotlightKind, setSpotlightKind] = useState<BrailleShapeKind>('heart'); // Kitsune default highlight
+  const [auditionState, setAuditionState] = useState<'happy' | 'speak' | 'think' | 'calm'>('happy');
+  const [auditionTick, setAuditionTick] = useState(0);
 
-  const dragMetaRef = useRef<{
-    kind: 'session' | 'pin';
-    id: string;
-    pointerId: number;
-    startClientX: number;
-    startClientY: number;
-    origXPct: number;
-    origYPct: number;
-    moved: boolean;
-  } | null>(null);
-
-  const panMetaRef = useRef<{
-    pointerId: number;
-    startClientX: number;
-    startClientY: number;
-    origPanX: number;
-    origPanY: number;
-    moved: boolean;
-  } | null>(null);
-
-  const hermesByChannel = useMemo(() => {
-    const map = new Map<string, HermesAgentSession>();
-    for (const hs of hermesSessions) {
-      map.set(hs.channelId, hs);
-    }
-    return map;
-  }, [hermesSessions]);
-
-  const hermesStatusMap = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const hs of hermesSessions) {
-      map.set(hs.channelId, hs.status);
-    }
-    return map;
-  }, [hermesSessions]);
-
-  const pendingApprovalsByChannel = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const card of approvals) {
-      if (card.status === 'pending') {
-        map.set(card.channelId, (map.get(card.channelId) ?? 0) + 1);
-      }
-    }
-    return map;
-  }, [approvals]);
-
-  const chatSessions = useMemo(
-    () =>
-      filterCanvasSessions(
-        sessions,
-        'chats',
-        thinkingByChannel,
-        hermesStatusMap,
-        hermesByChannel
-      ),
-    [sessions, thinkingByChannel, hermesStatusMap, hermesByChannel]
-  );
-
-  const effectiveFilterMode: CanvasSessionFilter =
-    filterMode === 'chats' && sessions.length > 0 && chatSessions.length === 0
-      ? 'all'
-      : filterMode;
-
-  const visibleSessions = useMemo(
-    () =>
-      effectiveFilterMode === 'chats'
-        ? chatSessions
-        : filterCanvasSessions(
-            sessions,
-            effectiveFilterMode,
-            thinkingByChannel,
-            hermesStatusMap,
-            hermesByChannel
-          ),
-    [sessions, chatSessions, effectiveFilterMode, thinkingByChannel, hermesStatusMap, hermesByChannel]
-  );
-
-  const isFilteredSubset =
-    effectiveFilterMode !== 'all' &&
-    visibleSessions.length > 0 &&
-    visibleSessions.length < sessions.length;
-
-  const filterPosMap = useMemo(() => {
-    if (!isFilteredSubset) return null;
-    const arranged = arrangeSessionsFormation(visibleSessions, activeFormation);
-    return new Map(arranged.map((s) => [s.id, { xPct: s.xPct, yPct: s.yPct }]));
-  }, [isFilteredSubset, visibleSessions, activeFormation]);
-
-  const resolveSessionPos = (session: CanvasSession): { xPct: number; yPct: number } => {
-    if (dragPreview && dragPreview.id === session.id) {
-      return { xPct: dragPreview.xPct, yPct: dragPreview.yPct };
-    }
-    if (isFilteredSubset) {
-      return (
-        movedFilterPos[session.id] ??
-        filterPosMap?.get(session.id) ?? { xPct: session.xPct, yPct: session.yPct }
-      );
-    }
-    return { xPct: session.xPct, yPct: session.yPct };
-  };
-
-  const compactNodes = visibleSessions.length > 6;
-  const estRows =
-    visibleSessions.length <= 6
-      ? 2
-      : Math.ceil(visibleSessions.length / (visibleSessions.length <= 9 ? 3 : 4));
-  const minStagePx = estRows >= 3 ? estRows * 290 : undefined;
-
-  const selectedSession = useMemo(
-    () =>
-      visibleSessions.find((s) => s.channelId === activeChannel) ??
-      visibleSessions[0] ??
-      sessions[0] ??
-      null,
-    [visibleSessions, sessions, activeChannel]
-  );
-
-  const entriesByChannel = useMemo(() => {
-    const map = new Map<string, { entries: TerminalEntry[]; turnCount: number }>();
-    for (const e of entries) {
-      const bucket = map.get(e.channelId) ?? { entries: [], turnCount: 0 };
-      bucket.entries.push(e);
-      if (e.role === 'user' || e.role === 'command') {
-        bucket.turnCount += 1;
-      }
-      map.set(e.channelId, bucket);
-    }
-    return map;
-  }, [entries]);
+  const showGallery = sessions.length === 0 || showCastDrawer;
 
   useEffect(() => {
-    const onWindowPointerUp = () => {
-      if (dragMetaRef.current) {
-        dragMetaRef.current = null;
-        setDraggingId(null);
-        setDragPreview(null);
-        setDragPinPreview(null);
-      }
-      if (panMetaRef.current) {
-        panMetaRef.current = null;
-        setIsPanning(false);
-      }
-    };
-    window.addEventListener('pointerup', onWindowPointerUp);
-    window.addEventListener('pointercancel', onWindowPointerUp);
-    return () => {
-      window.removeEventListener('pointerup', onWindowPointerUp);
-      window.removeEventListener('pointercancel', onWindowPointerUp);
-    };
-  }, []);
-
-  const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0 || typeof window === 'undefined' || window.innerWidth < 640) return;
-    // Ignore clicks on interactive controls/inputs inside stage
-    const target = e.target as HTMLElement | null;
-    if (target?.closest('button, input, textarea, form, [role="dialog"]')) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
-    panMetaRef.current = {
-      pointerId: e.pointerId,
-      startClientX: e.clientX,
-      startClientY: e.clientY,
-      origPanX: viewport.panX,
-      origPanY: viewport.panY,
-      moved: false,
-    };
-  };
-
-  const handleStagePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    gazeRef.current = { clientX: e.clientX, clientY: e.clientY };
-
-    const rect = stageRef.current?.getBoundingClientRect();
-    if (rect && rect.width > 0 && rect.height > 0) {
-      lookTargetRef.current = {
-        x: Math.max(-1, Math.min(1, ((e.clientX - rect.left) / rect.width) * 2 - 1)),
-        y: Math.max(-1, Math.min(1, ((e.clientY - rect.top) / rect.height) * 2 - 1)),
-      };
-    }
-
-    const pan = panMetaRef.current;
-    if (pan) {
-      const dx = e.clientX - pan.startClientX;
-      const dy = e.clientY - pan.startClientY;
-      if (!pan.moved && Math.hypot(dx, dy) >= 4) {
-        pan.moved = true;
-        setIsPanning(true);
-      }
-      if (pan.moved) {
-        const clamped = clampCanvasPan(pan.origPanX + dx, pan.origPanY + dy, viewport.zoom);
-        setViewport((prev) => ({ ...prev, panX: clamped.panX, panY: clamped.panY }));
-      }
+    if (!showGallery || auditionState !== 'speak') {
+      setAuditionTick(0);
       return;
     }
+    const id = window.setInterval(() => {
+      setAuditionTick((t) => (t + 1) % 10000);
+    }, 52);
+    return () => window.clearInterval(id);
+  }, [showGallery, auditionState]);
 
-    const drag = dragMetaRef.current;
-    if (!drag || !rect || rect.width <= 0 || rect.height <= 0) return;
+  const spotlightMeta: BrailleShapeMeta = useMemo(
+    () =>
+      BRAILLE_SHAPE_CATALOG.find((m) => m.kind === spotlightKind) ?? BRAILLE_SHAPE_CATALOG[0],
+    [spotlightKind]
+  );
+  const spotlightPalette = BRAILLE_TINT_PALETTE[spotlightMeta.defaultTint];
 
-    const dxPx = (e.clientX - drag.startClientX) / viewport.zoom;
-    const dyPx = (e.clientY - drag.startClientY) / viewport.zoom;
-    if (!drag.moved && Math.hypot(dxPx, dyPx) >= 5) {
-      drag.moved = true;
-      setDraggingId(drag.id);
-    }
+  const auditionConfig =
+    AUDITION_STATES.find((a) => a.id === auditionState) ?? AUDITION_STATES[0];
+  const auditionEnergy =
+    auditionState === 'speak'
+      ? Math.max(
+          0.2,
+          Math.min(
+            0.94,
+            0.56 +
+              Math.sin(auditionTick * 0.52) * 0.24 +
+              Math.sin(auditionTick * 1.18 + 0.7) * 0.14
+          )
+        )
+      : auditionState === 'think'
+      ? 0.28
+      : 0.1;
 
-    if (drag.moved) {
-      const nextRawX = drag.origXPct + (dxPx / rect.width) * 100;
-      const nextRawY = drag.origYPct + (dyPx / rect.height) * 100;
-      if (drag.kind === 'session') {
-        const clamped = clampCanvasPosition(nextRawX, nextRawY);
-        setDragPreview({ id: drag.id, ...clamped });
-      } else {
-        const clamped = clampPinPosition(nextRawX, nextRawY);
-        setDragPinPreview({ id: drag.id, ...clamped });
-      }
-    }
+  const auditionViseme: MouthViseme =
+    auditionState === 'speak'
+      ? amplitudeToViseme(
+          auditionEnergy,
+          'speaking',
+          auditionTick,
+          true,
+          undefined,
+          `Hi! I'm ${spotlightMeta.label}, ready to collaborate in your Braille Companion Studio.`
+        )
+      : auditionState === 'happy'
+      ? 'smile'
+      : 'closed';
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    gazeRef.current = { clientX: e.clientX, clientY: e.clientY };
   };
 
-  const handleStagePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    const pan = panMetaRef.current;
-    if (pan) {
-      try {
-        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-          e.currentTarget.releasePointerCapture(e.pointerId);
-        }
-      } catch {
-        // ignore
-      }
-      panMetaRef.current = null;
-      setIsPanning(false);
-    }
-  };
-
-  const handleStagePointerLeave = () => {
+  const handlePointerLeave = () => {
     gazeRef.current = null;
-    lookTargetRef.current = null;
   };
 
-  const handleStageWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    if (typeof window !== 'undefined' && window.innerWidth < 640) return;
-    const rect = stageRef.current?.getBoundingClientRect();
-    if (!rect || rect.width <= 0 || rect.height <= 0) return;
-    const factor = e.deltaY < 0 ? 1.08 : 0.92;
-    const nextZoom = viewport.zoom * factor;
-    setViewport((prev) =>
-      zoomViewportAroundPoint(
-        prev,
-        nextZoom,
-        e.clientX - rect.left,
-        e.clientY - rect.top,
-        rect.width,
-        rect.height
-      )
-    );
-  };
-
-  const handleStepZoom = (delta: number) => {
-    const rect = stageRef.current?.getBoundingClientRect();
-    const w = rect?.width || 1000;
-    const h = rect?.height || 640;
-    setViewport((prev) =>
-      zoomViewportAroundPoint(prev, prev.zoom + delta, w * 0.5, h * 0.5, w, h)
-    );
-  };
-
-  const handleCreaturePointerDown = (
-    e: React.PointerEvent<HTMLButtonElement>,
-    session: CanvasSession
-  ) => {
-    if (e.button !== 0) return;
-    e.stopPropagation();
-    e.currentTarget.setPointerCapture(e.pointerId);
-    const startPos = resolveSessionPos(session);
-    dragMetaRef.current = {
-      kind: 'session',
-      id: session.id,
-      pointerId: e.pointerId,
-      startClientX: e.clientX,
-      startClientY: e.clientY,
-      origXPct: startPos.xPct,
-      origYPct: startPos.yPct,
-      moved: false,
-    };
-  };
-
-  const handleCreaturePointerUp = (
-    e: React.PointerEvent<HTMLButtonElement>,
-    session: CanvasSession
-  ) => {
-    const drag = dragMetaRef.current;
-    if (!drag || drag.kind !== 'session' || drag.id !== session.id) return;
-    e.stopPropagation();
-    try {
-      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-      }
-    } catch {
-      // ignore if already released
-    }
-
-    if (drag.moved && dragPreview && dragPreview.id === session.id) {
-      if (isFilteredSubset) {
-        setMovedFilterPos((prev) => ({
-          ...prev,
-          [session.id]: { xPct: dragPreview.xPct, yPct: dragPreview.yPct },
-        }));
-      }
-      onMoveSession(session.id, dragPreview.xPct, dragPreview.yPct);
-    } else {
-      onSelectSession(session);
-      setOpenChats((prev) => ({
-        ...prev,
-        [session.channelId]: !prev[session.channelId],
-      }));
-    }
-    dragMetaRef.current = null;
-    setDraggingId(null);
-    setDragPreview(null);
-  };
-
-  const handlePinPointerDown = (
-    e: React.PointerEvent<HTMLDivElement>,
-    pin: CanvasPin
-  ) => {
-    if (e.button !== 0) return;
-    const target = e.target as HTMLElement | null;
-    if (target?.closest('button')) return;
-    e.stopPropagation();
-    e.currentTarget.setPointerCapture(e.pointerId);
-    dragMetaRef.current = {
-      kind: 'pin',
-      id: pin.id,
-      pointerId: e.pointerId,
-      startClientX: e.clientX,
-      startClientY: e.clientY,
-      origXPct: pin.xPct,
-      origYPct: pin.yPct,
-      moved: false,
-    };
-  };
-
-  const handlePinPointerUp = (
-    e: React.PointerEvent<HTMLDivElement>,
-    pin: CanvasPin
-  ) => {
-    const drag = dragMetaRef.current;
-    if (!drag || drag.kind !== 'pin' || drag.id !== pin.id) return;
-    e.stopPropagation();
-    try {
-      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-      }
-    } catch {
-      // ignore
-    }
-    if (drag.moved && dragPinPreview && dragPinPreview.id === pin.id) {
-      onMovePin(pin.id, dragPinPreview.xPct, dragPinPreview.yPct);
-    }
-    dragMetaRef.current = null;
-    setDraggingId(null);
-    setDragPinPreview(null);
-  };
-
-  const handleCreatureKeyDown = (
-    e: React.KeyboardEvent<HTMLButtonElement>,
-    session: CanvasSession
-  ) => {
-    const step = e.shiftKey ? 6 : 2.5;
-    let dx = 0;
-    let dy = 0;
-    if (e.key === 'ArrowLeft') dx = -step;
-    else if (e.key === 'ArrowRight') dx = step;
-    else if (e.key === 'ArrowUp') dy = -step;
-    else if (e.key === 'ArrowDown') dy = step;
-    else return;
-
-    e.preventDefault();
-    const cur = resolveSessionPos(session);
-    const clamped = clampCanvasPosition(cur.xPct + dx, cur.yPct + dy);
-    if (isFilteredSubset) {
-      setMovedFilterPos((prev) => ({ ...prev, [session.id]: clamped }));
-    }
-    onMoveSession(session.id, clamped.xPct, clamped.yPct);
-  };
-
-  const handleDropPinSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const title = pinTitle.trim();
-    if (!title) return;
-    const spot = findOpenPinSpot(sessions, pins);
-    onAddPin({
-      kind: pinKind,
-      title,
-      detail: pinDetail.trim() || `Shared spatial note linked to #${activeChannel}.`,
-      meta: `Pinned · #${activeChannel}`,
-      xPct: spot.xPct,
-      yPct: spot.yPct,
-      linkedChannelId: activeChannel,
+  const handleQuickAddFromCast = (meta: BrailleShapeMeta) => {
+    onAddSession({
+      name: meta.label,
+      topic: meta.tagline,
+      persona: meta.defaultAgentPersona,
+      shape: meta.kind,
+      tint: meta.defaultTint,
+      eyeStyle: meta.defaultEyeStyle,
+      autonomyMode: 'manual',
+      scheduleLabel: 'On-demand',
+      sandboxEnv: 'cloud-sandbox',
+      skills: ['browser', 'files'],
+      profile: defaultProfile,
     });
-    setPinTitle('');
-    setPinDetail('');
-    setIsPinComposerOpen(false);
+    setShowCastDrawer(false);
   };
 
-  const activeSpeechEnergy = voiceState.isSpeaking
-    ? Math.max(0.2, voiceState.outputLevel)
-    : voiceState.isListening
-    ? Math.max(0.15, voiceState.inputLevel)
-    : 0.08;
+  const handleCardDraftSubmit = (session: CanvasSession) => {
+    const text = (draftsByChannel[session.channelId] ?? '').trim();
+    if (!text) return;
+    setDraftsByChannel((prev) => ({ ...prev, [session.channelId]: '' }));
+    onSelectSession(session);
+    onSubmitSessionMessage(session.channelId, text, text.startsWith('/') ? 'cli' : 'voice');
+  };
 
-  const runningCount = sessions.filter((s) => Boolean(thinkingByChannel[s.channelId])).length;
-  const autonomousCount = sessions.filter((s) => isDotAutonomous(s)).length;
-  const isViewportModified =
-    Math.abs(viewport.zoom - 1) > 0.01 ||
-    Math.abs(viewport.panX) > 2 ||
-    Math.abs(viewport.panY) > 2;
+  const filteredSessions = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return sessions;
+    return sessions.filter((s) => {
+      const meta = BRAILLE_SHAPE_CATALOG.find((m) => m.kind === s.shape);
+      return (
+        s.name.toLowerCase().includes(q) ||
+        s.topic.toLowerCase().includes(q) ||
+        (meta?.label.toLowerCase().includes(q) ?? false)
+      );
+    });
+  }, [sessions, searchQuery]);
 
-  // Build deduplicated optical constellation edges (selected node star + explicit connectedTo collaborators)
-  const constellationEdges = useMemo(() => {
-    const byChannel = new Map(visibleSessions.map((s) => [s.channelId, s]));
-    const edges: Array<{ key: string; a: CanvasSession; b: CanvasSession; kind: 'focus' | 'collab' }> = [];
-    const seen = new Set<string>();
-
-    for (const s of visibleSessions) {
-      for (const targetCh of s.connectedTo ?? []) {
-        const target = byChannel.get(targetCh);
-        if (!target) continue;
-        const pair = [s.channelId, target.channelId].sort().join('::');
-        if (seen.has(pair)) continue;
-        seen.add(pair);
-        edges.push({ key: `collab-${pair}`, a: s, b: target, kind: 'collab' });
-      }
-    }
-
-    if (selectedSession) {
-      for (const other of visibleSessions) {
-        if (other.id === selectedSession.id) continue;
-        const pair = [selectedSession.channelId, other.channelId].sort().join('::');
-        if (seen.has(pair)) continue;
-        seen.add(pair);
-        edges.push({ key: `focus-${pair}`, a: selectedSession, b: other, kind: 'focus' });
-      }
-    }
-
-    return edges;
-  }, [visibleSessions, selectedSession]);
+  const showSearch = sessions.length >= 4 || searchQuery.trim().length > 0;
 
   return (
     <div
-      ref={stageRef}
+      ref={studioRef}
       data-testid="braille-sessions-canvas"
-      onPointerDown={handleStagePointerDown}
-      onPointerMove={handleStagePointerMove}
-      onPointerUp={handleStagePointerUp}
-      onPointerLeave={handleStagePointerLeave}
-      onWheel={handleStageWheel}
-      className={`@container ui-view-enter relative flex-1 min-h-0 min-w-0 flex flex-col justify-between overflow-hidden select-none ${
-        isPanning ? 'cursor-grabbing' : 'sm:cursor-grab'
-      }`}
+      onPointerMove={handlePointerMove}
+      onPointerLeave={handlePointerLeave}
+      className="relative flex-1 min-h-0 flex flex-col overflow-hidden select-none"
     >
-      {/* Subtle Pan/Zoom Responsive Dot-Matrix Spatial Grid */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0"
-        style={{
-          backgroundImage:
-            'radial-gradient(circle, rgba(var(--ui-accent-rgb), 0.12) 1px, transparent 1px)',
-          backgroundSize: `${Math.round(28 * viewport.zoom)}px ${Math.round(28 * viewport.zoom)}px`,
-          backgroundPosition: `${Math.round(viewport.panX)}px ${Math.round(viewport.panY)}px`,
-          maskImage: 'radial-gradient(ellipse 90% 84% at 50% 48%, black 42%, transparent 100%)',
-          WebkitMaskImage:
-            'radial-gradient(ellipse 90% 84% at 50% 48%, black 42%, transparent 100%)',
-        }}
-      />
-
-      {/* Rolling Horizon Ground Plane */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 bottom-0 h-[42%] opacity-75"
-        style={{
-          background:
-            'radial-gradient(ellipse 115% 85% at 50% 100%, rgba(var(--ui-accent-rgb), 0.14) 0%, rgba(17, 20, 27, 0.22) 55%, transparent 82%)',
-        }}
-      />
-
-      {/* Flowing Braille Wave Horizon along lower floor */}
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-[112px] opacity-30 sm:opacity-60">
-        <BrailleHorizonCanvas
-          energy={activeSpeechEnergy}
-          isActive={voiceState.isSpeaking || voiceState.isListening}
-          frequencyBands={voiceState.frequencyBands}
-          lookTargetRef={lookTargetRef}
-          dotProfile={dotProfile}
-          bloom={bloom}
-          horizonStyle={horizonStyle}
-          speedScale={speedScale}
-          reducedMotionOverride={reducedMotionOverride}
-        />
-      </div>
-
-      {/* Block Berd × OpenAI Dots Spatial Toolbar */}
-      <div
-        onPointerDown={(e) => e.stopPropagation()}
-        className="relative z-20 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-3 sm:px-5 pt-3 pb-2 shrink-0"
-      >
-        <div className="flex items-baseline gap-2.5 min-w-0">
-          <h1 className="text-sm sm:text-base font-semibold text-white tracking-tight truncate">
-            Hermes Dots
-          </h1>
-          <span className="font-mono text-[11px] text-zinc-400 tabular-nums whitespace-nowrap">
-            {sessions.length} {sessions.length === 1 ? 'dot' : 'dots'}
-            {autonomousCount > 0 ? ` · ${autonomousCount} auto` : ''}
-            {runningCount > 0 ? ` · ${runningCount} running` : ''}
-          </span>
+      {/* Clean Studio Header */}
+      <header className="shrink-0 px-4 sm:px-6 lg:px-8 pt-4 pb-3 border-b border-white/[0.07] flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
+          <div className="flex items-baseline gap-2.5 flex-wrap">
+            <h1 className="text-base sm:text-[17px] font-semibold tracking-tight text-white">
+              Companion Studio
+            </h1>
+            <span className="font-mono text-[11px] text-zinc-400 tabular-nums">
+              {sessions.length === 0
+                ? '9 Braille companions ready'
+                : `${sessions.length} ${sessions.length === 1 ? 'companion' : 'companions'}`}
+            </span>
+          </div>
+          <p className="text-xs text-zinc-400 mt-0.5 truncate">
+            {sessions.length === 0
+              ? 'Audition any live Braille character below and add it to your workspace in one click.'
+              : 'Click a companion portrait to change its mood, message inline, or open its full thread.'}
+          </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0">
-          {sessions.length > 0 && (
-            <>
-              {/* Status Filter Segment (shown across mobile and desktop when autonomous or live Dots exist) */}
-              {(autonomousCount > 0 || runningCount > 0) && (
-                <div className="flex items-center p-0.5 rounded-lg border border-white/10 bg-white/[0.03]">
-                  {(
-                    [
-                      { id: 'all', label: `All ${sessions.length}` },
-                      { id: 'autonomous', label: `Auto ${autonomousCount}` },
-                      { id: 'live', label: `Live ${runningCount}` },
-                    ] as const
-                  ).map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      data-testid={`canvas-filter-${opt.id}`}
-                      onClick={() => {
-                        setMovedFilterPos({});
-                        setFilterMode(opt.id);
-                      }}
-                      className={`px-2 py-1 rounded-md text-[11px] font-medium tabular-nums transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                        effectiveFilterMode === opt.id
-                          ? 'bg-[rgba(var(--ui-accent-rgb),0.18)] text-[var(--ui-accent-soft)]'
-                          : 'text-zinc-400 hover:text-white'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
+        <div className="flex items-center gap-2 shrink-0">
+          {showSearch && (
+            <div className="relative w-44 sm:w-52">
+              <Search
+                aria-hidden="true"
+                className="w-3.5 h-3.5 text-zinc-500 pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2"
+              />
+              <input
+                type="text"
+                role="searchbox"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Filter companions…"
+                aria-label="Filter companions"
+                className="w-full h-8 rounded-lg bg-white/[0.04] border border-white/10 focus:border-[var(--ui-accent)] focus:outline-none pl-8 pr-7 text-xs text-white placeholder:text-zinc-500"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Clear companion filter"
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1 text-zinc-400 hover:text-white cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
               )}
+            </div>
+          )}
 
-              {/* Formation Switcher (Constellation | Orbit | Grid) when 2+ Dots */}
-              {sessions.length >= 2 && (
-                <>
-                  <div className="hidden @[660px]:flex items-center p-0.5 rounded-lg bg-white/[0.035]">
-                    {(
-                      [
-                        { id: 'constellation', label: 'Constellation' },
-                        { id: 'orbit', label: 'Orbit' },
-                        { id: 'grid', label: 'Grid' },
-                      ] as const
-                    ).map((fmt) => {
-                      const active = activeFormation === fmt.id;
+          {sessions.length > 0 && (
+            <button
+              type="button"
+              data-testid="studio-browse-cast-btn"
+              onClick={() => setShowCastDrawer((v) => !v)}
+              aria-pressed={showCastDrawer}
+              className={`ui-tactile h-8 px-3 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                showCastDrawer
+                  ? 'border-[rgba(var(--ui-accent-rgb),0.55)] bg-[rgba(var(--ui-accent-rgb),0.18)] text-white'
+                  : 'border-white/10 bg-white/[0.03] text-zinc-200 hover:text-white hover:border-white/25'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5 text-[var(--ui-accent-soft)] shrink-0" />
+              <span>{showCastDrawer ? 'Back to Studio' : 'Browse Cast'}</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            data-testid="canvas-add-session-btn"
+            onClick={() => setAddModalOpen(true)}
+            className="ui-accent-btn ui-tactile h-8 px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 hover:opacity-90 transition-opacity whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5 shrink-0" />
+            <span>Custom Companion</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Main Scrollable Studio Stage */}
+      <div className="flex-1 min-h-0 overflow-y-auto cyber-scroll px-4 sm:px-6 lg:px-8 py-5 sm:py-6">
+        <div className="max-w-[1160px] mx-auto w-full space-y-6">
+          {/* Interactive Braille Cast Showcase (Shown when Studio is empty OR when Browse Cast is toggled) */}
+          {showGallery && (
+            <section
+              aria-label="Braille Companion Showcase"
+              data-testid="studio-cast-showcase"
+              className="grid grid-cols-1 lg:grid-cols-[340px_minmax(0,1fr)] gap-5 items-stretch"
+            >
+              {/* Spotlight Audition Stage */}
+              <div className="rounded-2xl border border-white/[0.1] bg-[#0D1017]/90 p-5 flex flex-col items-center justify-between gap-4">
+                <div className="w-full flex items-center justify-between text-xs">
+                  <span className="font-semibold text-white">{spotlightMeta.label}</span>
+                  <span className="font-mono text-[11px] text-zinc-400">
+                    {spotlightMeta.animeTitle}
+                  </span>
+                </div>
+
+                {/* Live Animated Braille Spotlight */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const idx = AUDITION_STATES.findIndex((s) => s.id === auditionState);
+                    setAuditionState(AUDITION_STATES[(idx + 1) % AUDITION_STATES.length].id);
+                  }}
+                  aria-label={`Cycle ${spotlightMeta.label} expression`}
+                  title="Click to cycle live expression"
+                  className="relative py-2 flex items-center justify-center cursor-pointer group focus:outline-none"
+                >
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -inset-6 rounded-full opacity-80 transition-opacity duration-300 group-hover:opacity-100"
+                    style={{
+                      background: `radial-gradient(circle, ${spotlightPalette.glow} 0%, transparent 70%)`,
+                    }}
+                  />
+                  <div className="relative z-10">
+                    <BrailleShapeCanvas
+                      variant="creature"
+                      shape={spotlightMeta.kind}
+                      tint={spotlightMeta.defaultTint}
+                      mood={auditionConfig.mood}
+                      eyeStyle={spotlightMeta.defaultEyeStyle}
+                      isSpeaking={auditionState === 'speak'}
+                      isThinking={auditionState === 'think'}
+                      viseme={auditionViseme}
+                      energy={auditionEnergy}
+                      gazeRef={gazeRef}
+                      dotProfile={dotProfile}
+                      bloom={bloom}
+                      speedScale={speedScale}
+                      reducedMotionOverride={reducedMotionOverride}
+                    />
+                  </div>
+                </button>
+
+                <div className="w-full space-y-3 text-center">
+                  <p className="text-xs text-zinc-300 leading-relaxed max-w-[30ch] mx-auto">
+                    {spotlightMeta.defaultAgentPersona}
+                  </p>
+
+                  {/* Live State Audition Switcher */}
+                  <div
+                    role="group"
+                    aria-label="Preview companion expression"
+                    className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-white/[0.04] border border-white/[0.08]"
+                  >
+                    {AUDITION_STATES.map((st) => {
+                      const active = auditionState === st.id;
                       return (
                         <button
-                          key={fmt.id}
+                          key={st.id}
                           type="button"
-                          data-testid={`canvas-arrange-${fmt.id}`}
-                          onClick={() => {
-                            setMovedFilterPos({});
-                            setActiveFormation(fmt.id);
-                            onArrangeFormation(fmt.id);
-                          }}
-                          aria-label={`Arrange dots in ${fmt.label} formation`}
-                          className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                          onClick={() => setAuditionState(st.id)}
+                          aria-pressed={active}
+                          className={`py-1.5 rounded-lg text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
                             active
-                              ? 'bg-white/12 text-white'
+                              ? 'ui-accent-btn font-semibold'
                               : 'text-zinc-400 hover:text-white'
                           }`}
                         >
-                          {fmt.label}
+                          {st.label}
                         </button>
                       );
                     })}
                   </div>
 
-                  {/* Compact Arrange Button when container is narrower than 660px */}
+                  {/* Primary 1-Click Add Action */}
                   <button
                     type="button"
-                    onClick={() => {
-                      setMovedFilterPos({});
-                      onArrangeFormation(activeFormation);
-                    }}
-                    aria-label="Auto arrange sessions on canvas"
-                    title="Arrange dots"
-                    className="@[660px]:hidden ui-tactile px-2 py-1.5 rounded-lg text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/[0.06] flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                    data-testid="studio-quick-add-spotlight"
+                    onClick={() => handleQuickAddFromCast(spotlightMeta)}
+                    className="ui-accent-btn ui-tactile w-full h-10 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-2 hover:opacity-92 transition-opacity cursor-pointer"
                   >
-                    <LayoutGrid className="w-3.5 h-3.5" />
+                    <Plus className="w-4 h-4 shrink-0" />
+                    <span>Add {spotlightMeta.label} to Studio</span>
                   </button>
-                </>
-              )}
-
-              {/* Quiet Unboxed Pan & Zoom Controls */}
-              <div className="hidden sm:flex items-center gap-0.5 pl-1.5 ml-0.5 border-l border-white/[0.08] shrink-0">
-                <button
-                  type="button"
-                  onClick={() => handleStepZoom(-CANVAS_ZOOM_BOUNDS.step)}
-                  aria-label="Zoom out canvas"
-                  title="Zoom out"
-                  className="p-1 rounded text-zinc-400 hover:text-white hover:bg-white/8 transition-colors cursor-pointer shrink-0"
-                >
-                  <ZoomOut className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  data-testid="canvas-zoom-reset"
-                  onClick={() => setViewport(DEFAULT_CANVAS_VIEWPORT)}
-                  aria-label="Reset canvas pan and zoom"
-                  title="Reset view to 100%"
-                  className={`px-1 py-0.5 rounded font-mono text-[10.5px] tabular-nums transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                    isViewportModified
-                      ? 'text-[var(--ui-accent-soft)] hover:bg-white/8'
-                      : 'text-zinc-400 hover:text-white'
-                  }`}
-                >
-                  {Math.round(viewport.zoom * 100)}%
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleStepZoom(CANVAS_ZOOM_BOUNDS.step)}
-                  aria-label="Zoom in canvas"
-                  title="Zoom in"
-                  className="p-1 rounded text-zinc-400 hover:text-white hover:bg-white/8 transition-colors cursor-pointer shrink-0"
-                >
-                  <ZoomIn className="w-3.5 h-3.5" />
-                </button>
+                </div>
               </div>
-            </>
-          )}
 
-          {/* Quiet Pin Note Action */}
-          <button
-            type="button"
-            data-testid="canvas-add-pin-btn"
-            onClick={() => setIsPinComposerOpen((prev) => !prev)}
-            aria-expanded={isPinComposerOpen}
-            className={`ui-tactile px-2 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
-              isPinComposerOpen
-                ? 'bg-[rgba(var(--ui-accent-rgb),0.16)] text-[var(--ui-accent-soft)]'
-                : 'text-zinc-400 hover:text-white hover:bg-white/[0.06]'
-            }`}
-          >
-            <Pin className="w-3 h-3" />
-            <span>Pin</span>
-          </button>
+              {/* 9-Character Live Braille Cast Grid */}
+              <div className="flex flex-col justify-between gap-3">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-xs font-medium text-zinc-300">
+                    Choose a Braille companion
+                  </h2>
+                  <span className="font-mono text-[11px] text-zinc-500">
+                    Click to audition · Add in one click
+                  </span>
+                </div>
 
-          <button
-            type="button"
-            onClick={() => setIsAddOpen(true)}
-            data-testid="canvas-add-button"
-            className="ui-tactile ui-accent-btn px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1 hover:opacity-90 transition-opacity cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <span>+ Add</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Inline Quick Pin Bar (Block Berd spatial notes / briefs / repo anchors) */}
-      {isPinComposerOpen && (
-        <form
-          onSubmit={handleDropPinSubmit}
-          onPointerDown={(e) => e.stopPropagation()}
-          data-testid="canvas-pin-composer"
-          className="relative z-20 mx-4 sm:mx-6 mb-1 px-3 py-2 rounded-xl border border-white/15 bg-[#11141B]/95 flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0"
-        >
-          <div className="flex items-center gap-1">
-            {(['note', 'repo', 'brief'] as const).map((k) => (
-              <button
-                key={k}
-                type="button"
-                onClick={() => setPinKind(k)}
-                className={`px-2 py-1 rounded text-[11px] font-medium capitalize cursor-pointer whitespace-nowrap shrink-0 ${
-                  pinKind === k
-                    ? 'ui-accent-btn font-semibold'
-                    : 'bg-white/[0.05] text-zinc-400 hover:text-white'
-                }`}
-              >
-                {k}
-              </button>
-            ))}
-          </div>
-          <input
-            type="text"
-            value={pinTitle}
-            onChange={(e) => setPinTitle(e.target.value)}
-            placeholder="Pin title (e.g. Launch Brief)"
-            autoFocus
-            className="flex-1 min-w-[140px] rounded-lg bg-black/35 border border-white/12 focus:border-[var(--ui-accent)] px-2.5 py-1 text-xs text-white placeholder:text-zinc-500 focus:outline-none"
-          />
-          <input
-            type="text"
-            value={pinDetail}
-            onChange={(e) => setPinDetail(e.target.value)}
-            placeholder="Context or repo path (optional)"
-            className="flex-1 min-w-[160px] rounded-lg bg-black/35 border border-white/12 focus:border-[var(--ui-accent)] px-2.5 py-1 text-xs text-white placeholder:text-zinc-500 focus:outline-none"
-          />
-          <button
-            type="submit"
-            className="ui-accent-btn px-3 py-1 rounded-lg text-xs font-semibold hover:opacity-90 cursor-pointer whitespace-nowrap shrink-0"
-          >
-            Drop Pin
-          </button>
-          <button
-            type="button"
-            onClick={() => setIsPinComposerOpen(false)}
-            aria-label="Cancel pin"
-            className="p-1 rounded text-zinc-400 hover:text-white cursor-pointer shrink-0"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </form>
-      )}
-
-      {/* Spatial Parallel Dots Stage (2-col mobile grid, Pan/Zoom spatial stage on sm+) */}
-      <div
-        className={`relative z-10 flex-1 min-h-0 w-full overflow-y-auto ${
-          minStagePx ? 'sm:overflow-y-auto' : 'sm:overflow-hidden'
-        } cyber-scroll`}
-      >
-        <div
-          style={
-            {
-              '--canvas-pan-x': `${viewport.panX}px`,
-              '--canvas-pan-y': `${viewport.panY}px`,
-              '--canvas-zoom': String(viewport.zoom),
-              '--stage-min-h': minStagePx ? `${minStagePx}px` : '100%',
-            } as React.CSSProperties
-          }
-          className="relative w-full min-h-full sm:min-h-[var(--stage-min-h)] sm:h-[var(--stage-min-h)] grid grid-cols-2 grid-flow-dense items-start justify-items-center gap-x-2.5 gap-y-5 px-3 pb-28 pt-1 sm:block sm:p-0 sm:origin-center sm:[transform:translate3d(var(--canvas-pan-x),var(--canvas-pan-y),0)_scale(var(--canvas-zoom))]"
-        >
-          {/* Optical Constellation & Pin Filaments on sm+ */}
-          <svg
-            aria-hidden="true"
-            className="hidden sm:block pointer-events-none absolute inset-0 w-full h-full z-0"
-            preserveAspectRatio="none"
-          >
-            <defs>
-              <linearGradient id="canvas-link-hot" x1="0%" y1="0%" x2="100%" y2="0%">
-                <stop offset="0%" stopColor="rgba(148, 163, 184, 0.55)" />
-                <stop offset="50%" stopColor="rgba(226, 232, 240, 0.35)" />
-                <stop offset="100%" stopColor="rgba(148, 163, 184, 0.55)" />
-              </linearGradient>
-            </defs>
-
-            {constellationEdges.map((edge) => {
-              const aPos = resolveSessionPos(edge.a);
-              const bPos = resolveSessionPos(edge.b);
-              const aLive =
-                Boolean(thinkingByChannel[edge.a.channelId]) ||
-                hermesByChannel.get(edge.a.channelId)?.status === 'thinking' ||
-                hermesByChannel.get(edge.a.channelId)?.status === 'running' ||
-                (voiceState.isSpeaking && (speakingChannel ?? activeChannel) === edge.a.channelId);
-              const bLive =
-                Boolean(thinkingByChannel[edge.b.channelId]) ||
-                hermesByChannel.get(edge.b.channelId)?.status === 'thinking' ||
-                hermesByChannel.get(edge.b.channelId)?.status === 'running' ||
-                (voiceState.isSpeaking && (speakingChannel ?? activeChannel) === edge.b.channelId);
-              const isLinkHot = aLive || bLive;
-              return (
-                <line
-                  key={edge.key}
-                  x1={`${aPos.xPct}%`}
-                  y1={`${aPos.yPct}%`}
-                  x2={`${bPos.xPct}%`}
-                  y2={`${bPos.yPct}%`}
-                  stroke={
-                    isLinkHot
-                      ? 'url(#canvas-link-hot)'
-                      : edge.kind === 'collab'
-                      ? 'rgba(203, 213, 225, 0.22)'
-                      : 'rgba(148, 163, 184, 0.14)'
-                  }
-                  strokeWidth={isLinkHot ? '1.5' : '1'}
-                  strokeDasharray={isLinkHot ? '5 4' : '4 6'}
-                  className="ui-constellation-line"
-                />
-              );
-            })}
-
-            {/* Pin-to-Dot spatial reference lines */}
-            {pins.map((pin) => {
-              if (!pin.linkedChannelId) return null;
-              const owner = visibleSessions.find((s) => s.channelId === pin.linkedChannelId);
-              if (!owner) return null;
-              const pPos = dragPinPreview && dragPinPreview.id === pin.id ? dragPinPreview : pin;
-              const sPos = resolveSessionPos(owner);
-              return (
-                <line
-                  key={`pin-link-${pin.id}`}
-                  x1={`${pPos.xPct}%`}
-                  y1={`${pPos.yPct}%`}
-                  x2={`${sPos.xPct}%`}
-                  y2={`${sPos.yPct}%`}
-                  stroke="rgba(203, 213, 225, 0.16)"
-                  strokeWidth="1"
-                  strokeDasharray="2 5"
-                />
-              );
-            })}
-          </svg>
-
-          {/* Block Berd-Style Draggable Spatial Workspace Pin Cards (sm+) */}
-          {pins.map((pin) => {
-            const PinIcon = PIN_ICON[pin.kind];
-            const livePinPos =
-              dragPinPreview && dragPinPreview.id === pin.id
-                ? dragPinPreview
-                : { xPct: pin.xPct, yPct: pin.yPct };
-            const isPinDragged = draggingId === pin.id;
-            const owner = pin.linkedChannelId
-              ? sessions.find((s) => s.channelId === pin.linkedChannelId)
-              : undefined;
-            return (
-              <div
-                key={pin.id}
-                data-testid={`canvas-pin-${pin.id}`}
-                onPointerDown={(e) => handlePinPointerDown(e, pin)}
-                onPointerUp={(e) => handlePinPointerUp(e, pin)}
-                style={
-                  {
-                    left: `${livePinPos.xPct}%`,
-                    top: `${livePinPos.yPct}%`,
-                    zIndex: isPinDragged ? 35 : 8,
-                  } as React.CSSProperties
-                }
-                className={`hidden sm:flex flex-col absolute -translate-x-1/2 -translate-y-1/2 w-[196px] rounded-xl border px-3 py-2 bg-[#11141B]/92 shadow-[0_8px_22px_rgba(0,0,0,0.38)] touch-none ${
-                  isPinDragged
-                    ? 'border-[rgba(var(--ui-accent-rgb),0.65)] scale-[1.03] cursor-grabbing'
-                    : 'border-white/12 hover:border-[rgba(var(--ui-accent-rgb),0.40)] cursor-grab'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-1.5">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <PinIcon className="w-3.5 h-3.5 text-[var(--ui-accent-soft)] shrink-0" />
-                    <span className="text-[11.5px] font-semibold text-white truncate">
-                      {pin.title}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-0.5 shrink-0">
-                    {owner && (
-                      <button
-                        type="button"
-                        onClick={() => onSelectSession(owner)}
-                        aria-label={`Focus Dot #${owner.name}`}
-                        title={`Focus #${owner.name}`}
-                        className="p-0.5 rounded text-zinc-400 hover:text-[var(--ui-accent-soft)] cursor-pointer"
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 flex-1">
+                  {BRAILLE_SHAPE_CATALOG.map((meta) => {
+                    const selected = meta.kind === spotlightKind;
+                    const pal = BRAILLE_TINT_PALETTE[meta.defaultTint];
+                    const alreadyAdded = sessions.some((s) => s.shape === meta.kind);
+                    return (
+                      <div
+                        key={meta.kind}
+                        className={`relative rounded-xl border transition-colors duration-150 flex flex-col justify-between p-2.5 ${
+                          selected
+                            ? 'border-[rgba(var(--ui-accent-rgb),0.55)] bg-[rgba(var(--ui-accent-rgb),0.10)]'
+                            : 'border-white/[0.08] bg-[#10131A]/75 hover:border-white/20 hover:bg-[#141822]/85'
+                        }`}
                       >
-                        <Maximize2 className="w-2.5 h-2.5" />
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => onRemovePin(pin.id)}
-                      aria-label={`Remove pin ${pin.title}`}
-                      className="p-0.5 rounded text-zinc-400 hover:text-rose-300 cursor-pointer"
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  </div>
-                </div>
-                <p className="mt-1 text-[10.5px] leading-snug text-zinc-300 line-clamp-2 select-text">
-                  {pin.detail}
-                </p>
-                <div className="mt-1 font-mono text-[9.5px] text-zinc-500 truncate">
-                  {pin.meta}
+                        <button
+                          type="button"
+                          data-testid={`studio-cast-${meta.kind}`}
+                          onClick={() => setSpotlightKind(meta.kind)}
+                          aria-pressed={selected}
+                          className="w-full flex flex-col items-center gap-1 text-center cursor-pointer focus:outline-none"
+                        >
+                          <div className="relative py-0.5 flex items-center justify-center">
+                            <div
+                              aria-hidden="true"
+                              className="pointer-events-none absolute -inset-2 rounded-full opacity-45"
+                              style={{
+                                background: `radial-gradient(circle, ${pal.glow} 0%, transparent 72%)`,
+                              }}
+                            />
+                            <BrailleShapeCanvas
+                              variant="preview"
+                              shape={meta.kind}
+                              tint={meta.defaultTint}
+                              mood={selected ? auditionConfig.mood : 'happy'}
+                              eyeStyle={meta.defaultEyeStyle}
+                              dotProfile={dotProfile}
+                              bloom={bloom}
+                              speedScale={speedScale}
+                              reducedMotionOverride={reducedMotionOverride || !selected}
+                            />
+                          </div>
+                          <div className="w-full min-w-0">
+                            <div className="text-xs font-semibold text-white truncate">
+                              {meta.label}
+                            </div>
+                            <div className="text-[11px] text-zinc-400 truncate">
+                              {meta.tagline}
+                            </div>
+                          </div>
+                        </button>
+
+                        <div className="mt-2 pt-2 border-t border-white/[0.06] flex items-center justify-between gap-1">
+                          <span className="font-mono text-[10px] text-zinc-500 truncate">
+                            {alreadyAdded ? 'In studio' : pal.label}
+                          </span>
+                          <button
+                            type="button"
+                            data-testid={`studio-cast-add-${meta.kind}`}
+                            onClick={() => handleQuickAddFromCast(meta)}
+                            aria-label={`Add ${meta.label} to Studio`}
+                            className="h-6 px-2 rounded-md border border-white/12 bg-white/[0.05] hover:bg-white/[0.12] hover:border-white/25 text-[11px] font-medium text-zinc-100 inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+                          >
+                            <Plus className="w-3 h-3" />
+                            <span>Add</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
-            );
-          })}
+            </section>
+          )}
 
-          {visibleSessions.length === 0 ? (
-            <EmptyState
-              className="sm:absolute sm:inset-0 col-span-2"
-              icon={<LayoutGrid className="w-4 h-4" />}
-              title={
-                sessions.length === 0
-                  ? 'No Dots on canvas yet'
-                  : 'No Dots match this filter'
-              }
-              description={
-                sessions.length === 0
-                  ? 'Start a chat from Home, pin a Gateway session, or spawn a Dot here.'
-                  : 'Switch filter back to All or spawn a new Dot.'
-              }
-              action={
-                sessions.length === 0 ? (
+          {/* Active Companion Studio Grid */}
+          {sessions.length > 0 && !showCastDrawer && (
+            <section aria-label="Active Companions" className="space-y-4">
+              {filteredSessions.length === 0 ? (
+                <div className="rounded-2xl border border-white/[0.08] bg-[#10131A]/75 px-6 py-12 text-center space-y-2">
+                  <p className="text-sm font-medium text-white">
+                    No companions match &ldquo;{searchQuery}&rdquo;
+                  </p>
                   <button
                     type="button"
-                    onClick={() => setIsAddOpen(true)}
-                    className="ui-tactile ui-accent-btn px-4 py-2 rounded-lg text-xs font-semibold hover:opacity-90 cursor-pointer"
+                    onClick={() => setSearchQuery('')}
+                    className="text-xs text-[var(--ui-accent-soft)] hover:text-white underline underline-offset-4 cursor-pointer"
                   >
-                    + Add first Dot
+                    Clear filter
                   </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setFilterMode('all')}
-                    className="ui-tactile px-4 py-2 rounded-lg border border-white/15 bg-white/[0.05] text-xs font-medium text-white cursor-pointer"
-                  >
-                    Show all Dots
-                  </button>
-                )
-              }
-            />
-          ) : (
-            visibleSessions.map((session, idx) => {
-              const isDragged = draggingId === session.id;
-              const livePos = resolveSessionPos(session);
-
-              const isSelected = session.channelId === activeChannel;
-              const isChatOpen = Boolean(openChats[session.channelId]);
-              const serverSession = hermesByChannel.get(session.channelId);
-              const bucket = entriesByChannel.get(session.channelId);
-              const isThinkingHere =
-                Boolean(thinkingByChannel[session.channelId]) ||
-                serverSession?.status === 'thinking' ||
-                serverSession?.status === 'running';
-              const isSpeakingHere =
-                voiceState.isSpeaking &&
-                (speakingChannel ?? activeChannel) === session.channelId;
-              const isListeningHere =
-                voiceState.isListening && session.channelId === activeChannel;
-              const turnCount = Math.max(
-                bucket?.turnCount ?? 0,
-                serverSession?.turnCount ?? 0
-              );
-
-              return (
-                <CanvasSessionNode
-                  key={`${session.id}::${session.channelId}`}
-                  session={session}
-                  hermesSession={serverSession}
-                  index={idx}
-                  livePos={livePos}
-                  isSelected={isSelected}
-                  isChatOpen={isChatOpen}
-                  isDragged={isDragged}
-                  isThinking={isThinkingHere}
-                  isSpeaking={isSpeakingHere}
-                  isListeningHere={isListeningHere}
-                  pendingApprovalCount={pendingApprovalsByChannel.get(session.channelId) ?? 0}
-                  viseme={viseme}
-                  energy={activeSpeechEnergy}
-                  entries={bucket?.entries ?? []}
-                  turnCount={turnCount}
-                  canRemove
-                  compact={compactNodes}
-                  dotProfile={dotProfile}
-                  bloom={bloom}
-                  speedScale={speedScale}
-                  reducedMotionOverride={reducedMotionOverride}
-                  profiles={profiles}
-                  defaultProfile={defaultProfile}
-                  gazeRef={gazeRef}
-                  onPointerDown={(e) => handleCreaturePointerDown(e, session)}
-                  onPointerUp={(e) => handleCreaturePointerUp(e, session)}
-                  onKeyDown={(e) => handleCreatureKeyDown(e, session)}
-                  onSelect={() => onSelectSession(session)}
-                  onToggleChat={() => {
-                    onSelectSession(session);
-                    setOpenChats((prev) => ({
-                      ...prev,
-                      [session.channelId]: !prev[session.channelId],
-                    }));
-                  }}
-                  onSendMessage={(text) => {
-                    setOpenChats((prev) => ({
-                      ...prev,
-                      [session.channelId]: true,
-                    }));
-                    onSubmitSessionMessage(
-                      session.channelId,
-                      text,
-                      text.startsWith('/') ? 'cli' : 'voice'
+                </div>
+              ) : (
+                <div
+                  data-testid="studio-companion-grid"
+                  className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4"
+                >
+                  {filteredSessions.map((session) => {
+                    const isActive = session.channelId === activeChannel;
+                    const hermesSess = hermesSessions.find(
+                      (hs) => hs.channelId === session.channelId
                     );
-                  }}
-                  onToggleVoice={() => {
-                    onSelectSession(session);
-                    onToggleListening();
-                  }}
-                  onCycleMood={() => onCycleSessionMood(session.id)}
-                  onResetSession={() => onResetSession(session.channelId)}
-                  onOpenThread={() => onOpenSessionThread(session)}
-                  onRemoveSession={() => onRemoveSession(session.id)}
-                  onUpdateDotConfig={onUpdateDotConfig}
-                />
-              );
-            })
+                    const isThinking =
+                      Boolean(thinkingByChannel[session.channelId]) ||
+                      hermesSess?.status === 'thinking' ||
+                      hermesSess?.status === 'running';
+                    const isSpeaking =
+                      voiceState.isSpeaking && speakingChannel === session.channelId;
+                    const isListening = isActive && voiceState.isListening;
+                    const palette = BRAILLE_TINT_PALETTE[session.tint];
+                    const shapeMeta = BRAILLE_SHAPE_CATALOG.find(
+                      (m) => m.kind === session.shape
+                    );
+                    const labelInfo = formatCanvasDotLabel(session, hermesSess, 0);
+                    const latestMsg = findLatestSessionMessage(entries, session.channelId);
+                    const draft = draftsByChannel[session.channelId] ?? '';
+
+                    const liveMood: ExpressionMood = isThinking
+                      ? 'thinking'
+                      : isListening && !isSpeaking
+                      ? 'listening'
+                      : session.mood;
+                    const liveEnergy = isSpeaking
+                      ? voiceState.outputLevel
+                      : isListening
+                      ? Math.max(0.24, voiceState.inputLevel)
+                      : isThinking
+                      ? 0.28
+                      : 0.1;
+
+                    const statusText = isThinking
+                      ? 'Thinking…'
+                      : isSpeaking
+                      ? 'Speaking'
+                      : isListening
+                      ? 'Listening'
+                      : `Ready · ${session.mood}`;
+                    const pulseState = isThinking
+                      ? 'thinking'
+                      : isSpeaking
+                      ? 'speaking'
+                      : isListening
+                      ? 'listening'
+                      : isActive
+                      ? 'live'
+                      : 'idle';
+
+                    return (
+                      <article
+                        key={session.id}
+                        data-testid={`studio-card-${session.channelId}`}
+                        className={`rounded-2xl border transition-colors duration-150 flex flex-col justify-between overflow-hidden ${
+                          isActive
+                            ? 'border-[rgba(var(--ui-accent-rgb),0.48)] bg-[#121620]/95'
+                            : 'border-white/[0.09] bg-[#0F1219]/88 hover:border-white/20'
+                        }`}
+                      >
+                        {/* Top Character Stage */}
+                        <div className="relative px-4 pt-3.5 pb-2 flex flex-col items-center">
+                          {/* Quiet Top-Row Controls */}
+                          <div className="w-full flex items-center justify-between gap-2 mb-1">
+                            <span className="inline-flex items-center gap-1.5 font-mono text-[10.5px] text-zinc-400 min-w-0 truncate">
+                              <StatusPulse state={pulseState} size="sm" />
+                              <span className="truncate">{statusText}</span>
+                            </span>
+
+                            <div className="flex items-center gap-0.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => onCycleSessionMood(session.id)}
+                                aria-label={`Change ${labelInfo.primaryLabel} mood`}
+                                title="Change mood"
+                                className="w-7 h-7 rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.07] flex items-center justify-center transition-colors cursor-pointer"
+                              >
+                                <Smile className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onResetSession(session.channelId)}
+                                aria-label={`Reset ${labelInfo.primaryLabel} conversation`}
+                                title="Reset conversation"
+                                className="w-7 h-7 rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.07] flex items-center justify-center transition-colors cursor-pointer"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                data-testid={`studio-remove-${session.channelId}`}
+                                onClick={() => onRemoveSession(session.id)}
+                                aria-label={`Remove ${labelInfo.primaryLabel}`}
+                                title="Remove companion"
+                                className="w-7 h-7 rounded-lg text-zinc-400 hover:text-rose-300 hover:bg-rose-500/12 flex items-center justify-center transition-colors cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* Live Braille Character Portrait */}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onSelectSession(session);
+                              onCycleSessionMood(session.id);
+                            }}
+                            aria-label={`Interact with ${labelInfo.primaryLabel}`}
+                            title="Click to select and cycle expression"
+                            className="relative py-1 flex items-center justify-center cursor-pointer group focus:outline-none"
+                          >
+                            <div
+                              aria-hidden="true"
+                              className="pointer-events-none absolute -inset-4 rounded-full opacity-65 group-hover:opacity-95 transition-opacity duration-200"
+                              style={{
+                                background: `radial-gradient(circle, ${palette.glow} 0%, transparent 72%)`,
+                              }}
+                            />
+                            <div className="relative z-10">
+                              <BrailleShapeCanvas
+                                variant="creature"
+                                shape={session.shape}
+                                tint={session.tint}
+                                mood={liveMood}
+                                eyeStyle={session.eyeStyle}
+                                isSpeaking={isSpeaking}
+                                isThinking={isThinking}
+                                viseme={isSpeaking ? viseme : liveMood === 'happy' ? 'smile' : 'closed'}
+                                energy={liveEnergy}
+                                gazeRef={gazeRef}
+                                dotProfile={dotProfile}
+                                bloom={bloom}
+                                speedScale={speedScale}
+                                reducedMotionOverride={reducedMotionOverride}
+                              />
+                            </div>
+                          </button>
+                        </div>
+
+                        {/* Identity, Latest Excerpt & Effortless Quick Chat */}
+                        <div className="px-4 pb-4 pt-1 flex flex-col gap-3">
+                          <div className="flex items-start justify-between gap-2 min-w-0">
+                            <div className="min-w-0 flex-1">
+                              {(() => {
+                                const rawName = (session.name || labelInfo.primaryLabel).trim();
+                                const heading =
+                                  rawName && rawName === rawName.toLowerCase()
+                                    ? rawName
+                                        .replace(/[-_]+/g, ' ')
+                                        .replace(/\b\w/g, (c) => c.toUpperCase())
+                                    : rawName;
+                                const charLabel = shapeMeta?.label ?? 'Companion';
+                                const roleText = (session.topic || shapeMeta?.tagline || '').trim();
+                                const subtitle =
+                                  heading.toLowerCase() === charLabel.toLowerCase()
+                                    ? roleText || shapeMeta?.animeTitle || 'Braille companion'
+                                    : !roleText || roleText.toLowerCase() === heading.toLowerCase()
+                                    ? charLabel
+                                    : `${charLabel} · ${roleText}`;
+                                return (
+                                  <>
+                                    <h2 className="text-sm font-semibold text-white truncate">
+                                      {heading}
+                                    </h2>
+                                    <p className="text-xs text-zinc-400 truncate mt-0.5">
+                                      {subtitle}
+                                    </p>
+                                  </>
+                                );
+                              })()}
+                            </div>
+                            <button
+                              type="button"
+                              data-testid={`studio-open-thread-${session.channelId}`}
+                              onClick={() => onOpenSessionThread(session)}
+                              className="ui-tactile h-7 px-2.5 rounded-lg border border-white/12 bg-white/[0.04] hover:bg-white/[0.1] hover:border-white/25 text-[11.5px] font-medium text-zinc-100 inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                            >
+                              <span>Open Chat</span>
+                              <ArrowUpRight className="w-3 h-3 text-[var(--ui-accent-soft)]" />
+                            </button>
+                          </div>
+
+                          {latestMsg && (
+                            <p className="text-xs text-zinc-300/90 leading-relaxed line-clamp-2 min-h-[2.25rem]">
+                              {latestMsg.text}
+                            </p>
+                          )}
+
+                          {/* Direct Quick-Message Input */}
+                          <form
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              handleCardDraftSubmit(session);
+                            }}
+                            className="flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#0A0C12]/90 px-2.5 py-1.5 focus-within:border-[var(--ui-accent)] transition-colors"
+                          >
+                            <label
+                              htmlFor={`studio-msg-${session.channelId}`}
+                              className="sr-only"
+                            >
+                              Message {labelInfo.primaryLabel}
+                            </label>
+                            <input
+                              id={`studio-msg-${session.channelId}`}
+                              type="text"
+                              value={draft}
+                              onFocus={() => onSelectSession(session)}
+                              onChange={(e) =>
+                                setDraftsByChannel((prev) => ({
+                                  ...prev,
+                                  [session.channelId]: e.target.value,
+                                }))
+                              }
+                              placeholder={`Message ${labelInfo.primaryLabel}…`}
+                              className="flex-1 min-w-0 bg-transparent text-xs text-white placeholder:text-zinc-500 focus:outline-none py-0.5"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onSelectSession(session);
+                                onToggleListening();
+                              }}
+                              aria-label={
+                                isListening
+                                  ? `Stop voice input for ${labelInfo.primaryLabel}`
+                                  : `Speak to ${labelInfo.primaryLabel}`
+                              }
+                              className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors shrink-0 cursor-pointer ${
+                                isListening
+                                  ? 'bg-[rgba(var(--ui-accent-rgb),0.22)] text-[var(--ui-accent-bright)]'
+                                  : 'text-zinc-400 hover:text-white hover:bg-white/[0.06]'
+                              }`}
+                            >
+                              {isListening ? (
+                                <Mic className="w-3.5 h-3.5" />
+                              ) : (
+                                <MicOff className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                            <button
+                              type="submit"
+                              disabled={!draft.trim()}
+                              aria-label={`Send message to ${labelInfo.primaryLabel}`}
+                              className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors shrink-0 ${
+                                draft.trim()
+                                  ? 'ui-accent-btn hover:opacity-90 cursor-pointer'
+                                  : 'bg-white/[0.04] text-zinc-600 cursor-not-allowed'
+                              }`}
+                            >
+                              <ArrowUp className="w-3.5 h-3.5" />
+                            </button>
+                          </form>
+                        </div>
+                      </article>
+                    );
+                  })}
+
+                  {/* Clean Studio Slot Card to Add Another Companion */}
+                  <button
+                    type="button"
+                    data-testid="studio-add-card-slot"
+                    onClick={() => setShowCastDrawer(true)}
+                    className="rounded-2xl border border-dashed border-white/[0.14] bg-white/[0.015] hover:border-white/30 hover:bg-white/[0.035] p-6 flex flex-col items-center justify-center text-center gap-2.5 min-h-[260px] transition-colors cursor-pointer group"
+                  >
+                    <span className="w-10 h-10 rounded-xl border border-white/12 bg-white/[0.04] group-hover:border-white/25 flex items-center justify-center text-zinc-300 group-hover:text-white transition-colors">
+                      <Plus className="w-5 h-5" />
+                    </span>
+                    <div className="space-y-0.5">
+                      <div className="text-sm font-medium text-white">Add another companion</div>
+                      <div className="text-xs text-zinc-400">
+                        Browse the 9 Braille characters or build a custom one
+                      </div>
+                    </div>
+                  </button>
+                </div>
+              )}
+            </section>
           )}
         </div>
       </div>
 
+      {/* Custom Companion Builder Modal */}
       <AddSessionShapeModal
-        open={isAddOpen}
+        open={addModalOpen}
         dotProfile={dotProfile}
         bloom={bloom}
         profiles={profiles}
         defaultProfile={defaultProfile}
-        onClose={() => setIsAddOpen(false)}
+        onClose={() => setAddModalOpen(false)}
         onCreate={(payload) => {
           onAddSession(payload);
+          setShowCastDrawer(false);
         }}
       />
     </div>

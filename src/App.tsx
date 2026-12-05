@@ -1317,7 +1317,7 @@ export default function App() {
   };
 
   useEffect(() => {
-    document.title = 'Hermes Agent // Cyber Comms';
+    document.title = 'Hermes Agent — Braille Voice & Companion Studio';
   }, []);
 
   const buildLivePreferencesSnapshot = useCallback(
@@ -1794,7 +1794,7 @@ export default function App() {
       setHomeSessionDraft(false);
       setActiveChannel(id);
       if (opts?.openThread) {
-        setPanelView((prev) => (prev === 'cli' ? 'cli' : 'voice'));
+        setPanelView('voice');
         setThreadVisitNonce((n) => n + 1);
       }
       if (hermesConnected) {
@@ -1895,7 +1895,7 @@ export default function App() {
         hermesSessionId,
         profile: targetProfile,
         agentPersona: payload.persona,
-        name: slug,
+        name: payload.name.trim() || slug,
         topic: payload.topic,
         shape: payload.shape,
         tint: payload.tint,
@@ -2337,7 +2337,8 @@ export default function App() {
                 setSelectedItemId(card.id);
                 setHomeSessionDraft(false);
                 setActiveChannel(card.channelId);
-                setPanelView('queue');
+                setPanelView('voice');
+                setThreadVisitNonce((n) => n + 1);
                 setMobileSidebarOpen(false);
               }}
               onSelectBrief={(item) => {
@@ -2350,7 +2351,7 @@ export default function App() {
               }}
               onNewTask={handleNewTask}
               onOpenQueue={() => {
-                setPanelView((prev) => (prev === 'queue' ? 'home' : 'queue'));
+                handleChangePanelView('home');
                 setMobileSidebarOpen(false);
               }}
               onOpenCanvas={() => handleChangePanelView('canvas')}

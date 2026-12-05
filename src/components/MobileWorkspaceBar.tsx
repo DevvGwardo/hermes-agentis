@@ -57,7 +57,6 @@ export function MobileWorkspaceBar({
   isListening,
   isMuted,
   panelView,
-  pendingCount,
   canvasSessions,
   hermesSessions = [],
   homeSessionDraft = false,
@@ -100,10 +99,8 @@ export function MobileWorkspaceBar({
 
   const views: { id: WorkspacePanelView; label: string; count?: number }[] = [
     { id: 'home', label: 'Home' },
-    { id: 'canvas', label: 'Canvas' },
+    { id: 'canvas', label: 'Canvas', count: canvasSessions.length > 0 ? canvasSessions.length : undefined },
     { id: 'voice', label: 'Thread' },
-    { id: 'queue', label: 'Queue', count: pendingCount > 0 ? pendingCount : undefined },
-    { id: 'cli', label: 'CLI' },
   ];
 
   return (
@@ -215,7 +212,7 @@ export function MobileWorkspaceBar({
       {/* Row 2: Direct 1-Tap Labeled View Tabs (Replaces hidden dropdown & cryptic icon circles) */}
       <nav
         aria-label="Mobile workspace views"
-        className="grid grid-cols-5 gap-1 px-2 pb-1.5"
+        className="grid grid-cols-3 gap-1.5 px-2.5 pb-1.5"
       >
         {views.map((tab) => {
           const active = panelView === tab.id;
