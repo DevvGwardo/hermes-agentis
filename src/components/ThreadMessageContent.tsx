@@ -1,5 +1,10 @@
-import { Fragment, useState, type ReactNode } from 'react';
-import { Check, Copy } from 'lucide-react';
+import { Fragment, useMemo, useState, type ReactNode } from 'react';
+import { Check, Copy, Download, Maximize2, Minimize2, Play, RotateCcw, Square } from 'lucide-react';
+import {
+  buildPlayableHtmlDocument,
+  detectPlayableCodeBlock,
+  inferDownloadFilename,
+} from '../utils/gamePreview';
 import {
   hasRichMarkdownSyntax,
   parseThreadMarkdown,
@@ -110,6 +115,16 @@ function CodeBlockCard({
   highlightQuery: string;
 }) {
   const [copied, setCopied] = useState(false);
+  const [playing, setPlaying] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [reloadNonce, setReloadNonce] = useState(0);
+
+  const playableInfo = useMemo(() => detectPlayableCodeBlock(language, code), [language, code]);
+  const previewDoc = useMemo(
+    () => (playing && playableInfo.playable ? buildPlayableHtmlDocument(language, code) : ''),
+    [playing, playableInfo.playable, language, code]
+  );
+  const downloadName = useMemo(() => inferDownloadFilename(language, code), [language, code]);
 
   const handleCopy = () => {
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -119,34 +134,128 @@ function CodeBlockCard({
     window.setTimeout(() => setCopied(false), 1500);
   };
 
+  const handleDownload = () => {
+    if (typeof document === 'undefined' || typeof URL === 'undefined') return;
+    const blob = new Blob([code], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = downloadName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
   return (
     <div
       data-testid="thread-code-block"
       className="my-2 rounded-xl border border-white/[0.10] bg-[#0C0E14]/92 overflow-hidden"
     >
       <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-b border-white/[0.07] bg-white/[0.025]">
-        <span className="font-mono text-[10.5px] text-zinc-400">
-          {language || 'code'}
-        </span>
-        <button
-          type="button"
-          onClick={handleCopy}
-          aria-label="Copy code block"
-          className="ui-tactile inline-flex items-center gap-1 font-mono text-[10.5px] text-zinc-400 hover:text-white transition-colors cursor-pointer"
-        >
-          {copied ? (
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="font-mono text-[10.5px] text-zinc-400">
+            {language || 'code'}
+          </span>
+          {playableInfo.playable && (
+            <span className="font-mono text-[9.5px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-400/25">
+              {playableInfo.label}
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-2.5 shrink-0">
+          {playableInfo.playable && (
             <>
-              <Check className="w-3 h-3 text-[var(--ui-accent-soft)]" />
-              <span className="text-[var(--ui-accent-soft)]">Copied</span>
-            </>
-          ) : (
-            <>
-              <Copy className="w-3 h-3" />
-              <span>Copy</span>
+              <button
+                type="button"
+                onClick={() => setPlaying((p) => !p)}
+                aria-label={playing ? 'Stop live game preview' : 'Play live game preview'}
+                className={`ui-tactile inline-flex items-center gap-1 font-mono text-[10.5px] px-2 py-0.5 rounded-md border transition-colors cursor-pointer ${
+                  playing
+                    ? 'border-rose-400/35 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25'
+                    : 'border-emerald-400/35 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                }`}
+              >
+                {playing ? (
+                  <>
+                    <Square className="w-2.5 h-2.5 fill-current" />
+                    <span>Stop</span>
+                  </>
+                ) : (
+                  <>
+                    <Play className="w-2.5 h-2.5 fill-current" />
+                    <span>Play</span>
+                  </>
+                )}
+              </button>
+              {playing && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setReloadNonce((n) => n + 1)}
+                    aria-label="Restart game preview"
+                    className="ui-tactile inline-flex items-center gap-1 font-mono text-[10.5px] text-zinc-400 hover:text-white transition-colors cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setExpanded((e) => !e)}
+                    aria-label={expanded ? 'Compact game stage' : 'Expand game stage'}
+                    className="ui-tactile inline-flex items-center gap-1 font-mono text-[10.5px] text-zinc-400 hover:text-white transition-colors cursor-pointer"
+                  >
+                    {expanded ? <Minimize2 className="w-3 h-3" /> : <Maximize2 className="w-3 h-3" />}
+                  </button>
+                </>
+              )}
             </>
           )}
-        </button>
+          <button
+            type="button"
+            onClick={handleDownload}
+            aria-label={`Download ${downloadName}`}
+            title={`Download ${downloadName}`}
+            className="ui-tactile inline-flex items-center gap-1 font-mono text-[10.5px] text-zinc-400 hover:text-white transition-colors cursor-pointer"
+          >
+            <Download className="w-3 h-3" />
+            <span className="hidden sm:inline">Save</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleCopy}
+            aria-label="Copy code block"
+            className="ui-tactile inline-flex items-center gap-1 font-mono text-[10.5px] text-zinc-400 hover:text-white transition-colors cursor-pointer"
+          >
+            {copied ? (
+              <>
+                <Check className="w-3 h-3 text-[var(--ui-accent-soft)]" />
+                <span className="text-[var(--ui-accent-soft)]">Copied</span>
+              </>
+            ) : (
+              <>
+                <Copy className="w-3 h-3" />
+                <span>Copy</span>
+              </>
+            )}
+          </button>
+        </div>
       </div>
+      {playing && playableInfo.playable && (
+        <div
+          data-testid="thread-game-preview"
+          className="border-b border-white/[0.08] bg-[#07090D]"
+        >
+          <iframe
+            key={reloadNonce}
+            title={playableInfo.label || 'Game Preview'}
+            sandbox="allow-scripts"
+            srcDoc={previewDoc}
+            className={`w-full block border-0 transition-[height] duration-200 ${
+              expanded ? 'h-[560px]' : 'h-[360px]'
+            }`}
+          />
+        </div>
+      )}
       <pre className="p-3 overflow-x-auto cyber-scroll font-mono text-[12px] leading-[1.6] text-zinc-100">
         <code>{renderHighlightedText(code, highlightQuery)}</code>
       </pre>

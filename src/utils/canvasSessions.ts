@@ -17,6 +17,7 @@ import {
   formatSourceLabel,
   isOpaqueSessionIdentifier,
 } from './sidebarSessions';
+import { GAME_STUDIO_TEMPLATES } from './gameStudio';
 
 export type DotAutonomyMode = 'manual' | 'scheduled' | 'watch';
 export type DotSandboxEnv = 'cloud-sandbox' | 'local-repo' | 'browser-worker';
@@ -160,6 +161,7 @@ export const DOT_STARTER_TEMPLATES: readonly DotStarterTemplate[] = [
     skills: ['mail', 'calendar', 'shell'],
     persona: 'Release coordinator preparing changelog drafts, gating outbound mail, and checking windows.',
   },
+  ...GAME_STUDIO_TEMPLATES,
 ];
 
 const VALID_SHAPES = new Set<BrailleShapeKind>(BRAILLE_SHAPE_CATALOG.map((m) => m.kind));
