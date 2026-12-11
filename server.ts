@@ -53,6 +53,7 @@ import type {
 import {
   applyGitPullUpdate,
   buildAppUpdateStatus,
+  createCustomProfilesStore,
   createPreferencesVaultStore,
   fetchUpstreamReleaseInfo,
   isCommitAncestorOfHead,
@@ -92,6 +93,13 @@ const preferencesStore = createPreferencesVaultStore(
   VOXCELL_DATA_DIR,
   readPackageVersion(__dirname)
 );
+const customProfilesStore = createCustomProfilesStore(VOXCELL_DATA_DIR);
+
+function getConfiguredDeepgramKey(): string | null {
+  const key = process.env.DEEPGRAM_API_KEY?.trim();
+  if (!key || key === "MY_DEEPGRAM_API_KEY") return null;
+  return key;
+}
 let cachedUpstreamRelease: { info: UpstreamReleaseInfo; fetchedAt: number } | null = null;
 const UPSTREAM_CACHE_TTL_MS = 30_000;
 
@@ -173,14 +181,23 @@ function readHermesLocalModelConfig(): {
   return { modelId, contextWindow, compactionThresholdRatio };
 }
 
+const sseUsageLineBuffer = new Map<string, string>();
+
 function captureUsageFromSseChunk(channelId: string, chunk: string, model: string): void {
-  if (!chunk.includes("usage") && !chunk.includes("prompt_tokens") && !chunk.includes("input_tokens")) {
-    return;
+  const combined = (sseUsageLineBuffer.get(channelId) ?? "") + chunk;
+  const lines = combined.split(/\r?\n/);
+  const remainder = lines.pop() ?? "";
+  if (remainder.length > 0 && remainder.length < 65_536) {
+    sseUsageLineBuffer.set(channelId, remainder);
+  } else {
+    sseUsageLineBuffer.delete(channelId);
   }
-  const lines = chunk.split(/\r?\n/);
   for (const line of lines) {
     const trimmed = line.trim();
     if (!trimmed.startsWith("data:")) continue;
+    if (!trimmed.includes("usage") && !trimmed.includes("prompt_tokens") && !trimmed.includes("input_tokens")) {
+      continue;
+    }
     const payload = trimmed.slice(5).trim();
     if (!payload || payload === "[DONE]") continue;
     try {
@@ -190,7 +207,7 @@ function captureUsageFromSseChunk(channelId: string, chunk: string, model: strin
         lastUsageByChannel.set(channelId, usage);
       }
     } catch {
-      // ignore partial SSE JSON frames
+      // ignore non-JSON SSE frames
     }
   }
 }
@@ -206,7 +223,7 @@ function parseArgFlag(name: string): string | undefined {
 }
 
 const PORT = Number(parseArgFlag("port") || process.env.PORT || 3000);
-const HOST = parseArgFlag("host") || "0.0.0.0";
+const HOST = parseArgFlag("host") || process.env.HOST || "0.0.0.0";
 // Identifies THIS process in /api/health so the boot self-probe can tell a
 // shadowing listener (Docker forward, an old instance) from this server.
 const BOOT_ID = Math.random().toString(36).slice(2, 8);
@@ -325,7 +342,29 @@ const runProfileMap = new Map<string, string>();
 const workspaceSessionIds = new Set<string>();
 const workspaceChannelIds = new Set<string>();
 
-const customProfileDefs = new Map<string, HermesProfileDefinition>();
+const customProfileDefs = new Map<string, HermesProfileDefinition>(
+  customProfilesStore.readProfiles().map((def) => [def.id, def])
+);
+
+const MAX_STORED_ITEMS = 2000;
+const MAX_STORED_TASKS = 300;
+
+function pruneServerMemory(): void {
+  if (items.length > MAX_STORED_ITEMS) {
+    const excess = items.length - MAX_STORED_ITEMS;
+    items.splice(0, excess);
+  }
+  if (tasks.length > MAX_STORED_TASKS) {
+    for (let i = 0; i < tasks.length && tasks.length > MAX_STORED_TASKS; ) {
+      const st = tasks[i].status;
+      if (st === "done" || st === "cancelled" || st === "failed" || st === "error") {
+        tasks.splice(i, 1);
+      } else {
+        i += 1;
+      }
+    }
+  }
+}
 const cachedCapabilitiesByProfile = new Map<string, HermesCapabilities | null>();
 const cachedGatewayStatusByProfile = new Map<string, HermesGatewayStatus>();
 
@@ -560,8 +599,13 @@ function buildAllSessionSnapshots() {
 const sseClients = new Set<express.Response>();
 
 function broadcastEvent(event: Record<string, unknown>) {
+  pruneServerMemory();
   const payload = `data: ${JSON.stringify(event)}\n\n`;
   for (const client of sseClients) {
+    if (client.writableEnded || client.destroyed) {
+      sseClients.delete(client);
+      continue;
+    }
     try {
       client.write(payload);
     } catch {
@@ -1680,7 +1724,7 @@ async function createServer() {
 
   app.get("/api/health", (_req, res) => {
     const cfg = getGatewayConfig();
-    const hasDeepgramKey = Boolean(process.env.DEEPGRAM_API_KEY);
+    const hasDeepgramKey = Boolean(getConfiguredDeepgramKey());
     res.json({
       ok: true,
       bootId: BOOT_ID,
@@ -1753,6 +1797,11 @@ async function createServer() {
       source: "custom",
       description: description?.trim() || existing?.description,
     });
+    try {
+      customProfilesStore.writeProfiles(Array.from(customProfileDefs.values()));
+    } catch {
+      // keep in-memory profile even if disk vault is read-only
+    }
 
     const status = await probeHermesGateway(cleanId);
     const runtimes = listAllProfileRuntimes();
@@ -1779,6 +1828,13 @@ async function createServer() {
       return;
     }
     const existed = customProfileDefs.delete(targetId);
+    if (existed) {
+      try {
+        customProfilesStore.writeProfiles(Array.from(customProfileDefs.values()));
+      } catch {
+        // non-fatal if disk vault is read-only
+      }
+    }
     cachedCapabilitiesByProfile.delete(targetId);
     cachedGatewayStatusByProfile.delete(targetId);
 
@@ -3144,6 +3200,7 @@ async function createServer() {
   app.post("/api/hermes/sessions/:channelId/reset", async (req, res) => {
     const slug = normalizeChannelKey(req.params.channelId) || "general";
     lastUsageByChannel.delete(slug);
+    sseUsageLineBuffer.delete(slug);
     const existing = channels.find((c) => c.id === slug);
     const targetProfile = existing?.profile || getGatewayConfig().profile;
     activeRunAborts.get(slug)?.abort();
@@ -3210,6 +3267,11 @@ async function createServer() {
         tasks.splice(i, 1);
       }
     }
+    for (let i = pendingCards.length - 1; i >= 0; i--) {
+      if ((pendingCards[i].channel_id || "general") === ch.id) {
+        pendingCards.splice(i, 1);
+      }
+    }
     sessionStatusMap.set(ch.id, "idle");
     const snapshot = buildSessionSnapshot(ch);
     broadcastEvent({
@@ -3262,6 +3324,18 @@ async function createServer() {
         tasks.splice(i, 1);
       }
     }
+    for (let i = pendingCards.length - 1; i >= 0; i--) {
+      if ((pendingCards[i].channel_id || "") === channelId) {
+        pendingCards.splice(i, 1);
+      }
+    }
+    activeRunAborts.delete(channelId);
+    lastUsageByChannel.delete(channelId);
+    sseUsageLineBuffer.delete(channelId);
+    workspaceChannelIds.delete(channelId);
+    if (targetSessionId) {
+      workspaceSessionIds.delete(targetSessionId);
+    }
     sessionStatusMap.delete(channelId);
     broadcastEvent({ type: "session_deleted", channelId });
     res.status(200).json({ ok: true, channelId });
@@ -3308,23 +3382,32 @@ async function createServer() {
     const ch = channels.find((c) => c.id === chSlug);
     const gwRunId = task.run_id || activeGatewayRunIds.get(chSlug);
     const targetProfile = task.profile || ch?.profile || (gwRunId ? runProfileMap.get(gwRunId) : undefined);
+    let gatewayAcceptedStop = false;
     if (gwRunId) {
-      await fetchHermesGateway(
-        `/v1/runs/${encodeURIComponent(gwRunId)}/stop`,
-        { method: "POST" },
-        2500,
-        undefined,
-        targetProfile
-      ).catch(() => {});
+      try {
+        const stopRes = await fetchHermesGateway(
+          `/v1/runs/${encodeURIComponent(gwRunId)}/stop`,
+          { method: "POST" },
+          2500,
+          undefined,
+          targetProfile
+        );
+        gatewayAcceptedStop = stopRes.ok;
+      } catch {
+        gatewayAcceptedStop = false;
+      }
     }
 
     const controller = activeRunAborts.get(chSlug);
-    if (controller && !gwRunId) {
+    if (controller && !gatewayAcceptedStop) {
       controller.abort();
       activeRunAborts.delete(chSlug);
     }
 
-    if (!gwRunId) {
+    if (!gatewayAcceptedStop) {
+      if (gwRunId && activeGatewayRunIds.get(chSlug) === gwRunId) {
+        activeGatewayRunIds.delete(chSlug);
+      }
       sessionStatusMap.set(chSlug, "idle");
       const finalized = finalizeTurnTaskSteps(
         task.steps ?? [],
@@ -3335,7 +3418,6 @@ async function createServer() {
       task.progress = finalized.progress;
       task.status = "cancelled";
       task.updated_at = Date.now();
-      const ch = channels.find((c) => c.id === chSlug);
       if (ch) {
         broadcastEvent({ type: "session", session: buildSessionSnapshot(ch) });
       }
@@ -3347,16 +3429,23 @@ async function createServer() {
   app.post("/api/hermes/tasks/clear", (req, res) => {
     const { channelId } = (req.body ?? {}) as { channelId?: string };
     const chSlug = channelId ? normalizeChannelKey(channelId) : "";
-    let removed = 0;
+    const removedIds: string[] = [];
     for (let i = tasks.length - 1; i >= 0; i--) {
       const t = tasks[i];
       if (chSlug && (t.channel_id || "") !== chSlug) continue;
       if (t.confirmed_at || t.status === "cancelled") {
+        removedIds.push(t.id);
         tasks.splice(i, 1);
-        removed += 1;
       }
     }
-    res.status(200).json({ ok: true, removed });
+    if (removedIds.length > 0) {
+      broadcastEvent({
+        type: "tasks_cleared",
+        ...(chSlug ? { channelId: chSlug } : {}),
+        taskIds: removedIds,
+      });
+    }
+    res.status(200).json({ ok: true, removed: removedIds.length, taskIds: removedIds });
   });
 
   app.post("/api/hermes/tasks/:taskId/message", async (req, res) => {
@@ -3414,6 +3503,7 @@ async function createServer() {
       Connection: "keep-alive",
       "X-Accel-Buffering": "no",
     });
+    res.flushHeaders?.();
     res.write(": hermes-agent-connected\n\n");
     sseClients.add(res);
     const keepalive = setInterval(() => {
@@ -3444,8 +3534,8 @@ async function createServer() {
         return;
       }
 
-      const deepgramKey = process.env.DEEPGRAM_API_KEY;
-      if (deepgramKey && deepgramKey !== "MY_DEEPGRAM_API_KEY") {
+      const deepgramKey = getConfiguredDeepgramKey();
+      if (deepgramKey) {
         const voiceByMood: Record<string, string> = {
           happy: "aura-2-thalia-en",
           focused: "aura-2-andromeda-en",
@@ -3457,9 +3547,9 @@ async function createServer() {
         };
         const model = voiceByMood[String(mood)] || "aura-2-thalia-en";
 
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 7000);
         try {
-          const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), 7000);
           const dgRes = await fetch(
             `https://api.deepgram.com/v1/speak?model=${encodeURIComponent(model)}&encoding=linear16&container=wav&sample_rate=24000`,
             {
@@ -3472,7 +3562,6 @@ async function createServer() {
               signal: controller.signal,
             }
           );
-          clearTimeout(timer);
 
           if (dgRes.ok) {
             const wavBuf = Buffer.from(await dgRes.arrayBuffer());
@@ -3488,6 +3577,8 @@ async function createServer() {
           }
         } catch {
           // Fall through to browser fallback cleanly
+        } finally {
+          clearTimeout(timer);
         }
       }
 
@@ -3749,6 +3840,33 @@ async function createServer() {
     res.status(404).json({ error: "not_found", path: `/api${_req.path}` });
   });
 
+  app.use(
+    (
+      err: unknown,
+      req: express.Request,
+      res: express.Response,
+      next: express.NextFunction
+    ) => {
+      if (res.headersSent) {
+        next(err);
+        return;
+      }
+      const status =
+        typeof (err as { status?: unknown })?.status === "number"
+          ? (err as { status: number }).status
+          : 500;
+      const message = err instanceof Error ? err.message : "Internal server error";
+      if (req.path.startsWith("/api")) {
+        res.status(status).json({
+          error: status === 400 ? "invalid_request" : "server_error",
+          message,
+        });
+        return;
+      }
+      res.status(status).send(message);
+    }
+  );
+
   let vite: { close: () => Promise<void>; middlewares: express.RequestHandler } | null = null;
   if (process.env.NODE_ENV !== "production") {
     const { createServer: createViteServer } = await import("vite");
@@ -3810,8 +3928,20 @@ async function createServer() {
   });
 
   const shutdown = () => {
+    for (const controller of activeRunAborts.values()) {
+      controller.abort();
+    }
+    activeRunAborts.clear();
+    for (const client of sseClients) {
+      try {
+        client.end();
+      } catch {
+        // ignore closed sockets
+      }
+    }
+    sseClients.clear();
     httpServer.close(() => {
-      void vite?.close().finally(() => process.exit(0));
+      void Promise.resolve(vite?.close()).finally(() => process.exit(0));
     });
     httpServer.closeAllConnections?.();
     setTimeout(() => process.exit(0), 1500).unref();
