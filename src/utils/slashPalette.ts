@@ -17,6 +17,27 @@ export const SLASH_COMMAND_CATALOG: readonly SlashCommandSpec[] = [
     action: 'insert',
   },
   {
+    command: '/handoff',
+    usage: '/handoff [next focus]',
+    category: 'session',
+    summary: 'Compact active lane into a lean brief and rotate to a fresh Hermes context window',
+    action: 'insert',
+  },
+  {
+    command: '/reset',
+    usage: '/reset',
+    category: 'session',
+    summary: 'Rotate active lane to a clean Hermes session (resets context window)',
+    action: 'run',
+  },
+  {
+    command: '/steer',
+    usage: '/steer <instruction>',
+    category: 'runs',
+    summary: 'Steer an active Hermes run mid-flight without waiting (/v1/runs/{id}/steer)',
+    action: 'insert',
+  },
+  {
     command: '/skills',
     usage: '/skills',
     category: 'hermes',
@@ -35,6 +56,13 @@ export const SLASH_COMMAND_CATALOG: readonly SlashCommandSpec[] = [
     usage: '/context [on|off]',
     category: 'hermes',
     summary: 'Toggle live model info and accurate context window meter',
+    action: 'run',
+  },
+  {
+    command: '/activity',
+    usage: '/activity [on|off|expand|collapse]',
+    category: 'hermes',
+    summary: 'Toggle inline activity & tool call cards in chat',
     action: 'run',
   },
   {

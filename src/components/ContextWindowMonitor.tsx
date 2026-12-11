@@ -1,4 +1,4 @@
-import { Activity, Gauge, Plus, RefreshCw, X } from 'lucide-react';
+import { Activity, Gauge, Plus, RefreshCw, RotateCcw, X } from 'lucide-react';
 import {
   formatCompactTokens,
   type ContextWindowUsageReport,
@@ -17,6 +17,7 @@ interface ContextWindowMonitorProps {
   onSelectModel: (modelId: string | null) => void;
   onRefresh: () => void;
   onClose: () => void;
+  onHandoffSession?: () => void;
   onStartNewSession?: () => void;
   onOpenRecallMonitor?: () => void;
 }
@@ -45,6 +46,7 @@ export function ContextWindowMonitor({
   onSelectModel,
   onRefresh,
   onClose,
+  onHandoffSession,
   onStartNewSession,
   onOpenRecallMonitor,
 }: ContextWindowMonitorProps) {
@@ -96,13 +98,30 @@ export function ContextWindowMonitor({
             <span>{refreshing ? 'Syncing…' : 'Fetch info'}</span>
           </button>
 
+          {onHandoffSession && (
+            <button
+              type="button"
+              data-testid="ctx-handoff-btn"
+              onClick={onHandoffSession}
+              title="Rotate to a fresh Hermes context window with a compact /handoff brief"
+              className={`h-7 px-2.5 rounded-lg text-[11px] font-medium inline-flex items-center gap-1 transition-colors whitespace-nowrap cursor-pointer ${
+                usage.status === 'critical' || usage.status === 'warning'
+                  ? 'ui-accent-btn font-semibold hover:opacity-90'
+                  : 'border border-white/12 bg-white/[0.04] text-zinc-200 hover:text-white hover:bg-white/[0.09]'
+              }`}
+            >
+              <RotateCcw className="w-3 h-3" />
+              <span>Handoff</span>
+            </button>
+          )}
+
           {onStartNewSession && (
             <button
               type="button"
               data-testid="ctx-new-session-btn"
               onClick={onStartNewSession}
               className={`h-7 px-2.5 rounded-lg text-[11px] font-medium inline-flex items-center gap-1 transition-colors whitespace-nowrap cursor-pointer ${
-                usage.status === 'critical' || usage.status === 'warning'
+                !onHandoffSession && (usage.status === 'critical' || usage.status === 'warning')
                   ? 'ui-accent-btn font-semibold hover:opacity-90'
                   : 'border border-white/12 bg-white/[0.04] text-zinc-200 hover:text-white hover:bg-white/[0.09]'
               }`}

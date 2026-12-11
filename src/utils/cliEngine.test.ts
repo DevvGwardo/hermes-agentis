@@ -295,3 +295,30 @@ test('executeCliInput handles /ui presets, natural arguments, reset, and /custom
     assert.equal(reset.uiPatch?.resetAll, true);
   }
 });
+
+test('executeCliInput handles meta-harness /handoff, /reset, and /steer commands', () => {
+  const handoff = executeCliInput('/handoff focus on collision polish', baseCtx);
+  assert.equal(handoff.type, 'handled');
+  if (handoff.type === 'handled') {
+    assert.equal(handoff.handoffFocus, 'focus on collision polish');
+  }
+
+  const reset = executeCliInput('/reset', baseCtx);
+  assert.equal(reset.type, 'handled');
+  if (reset.type === 'handled') {
+    assert.equal(reset.resetSession, true);
+  }
+
+  const steer = executeCliInput('/steer keep the patch minimal', baseCtx);
+  assert.equal(steer.type, 'handled');
+  if (steer.type === 'handled') {
+    assert.equal(steer.steerInstruction, 'keep the patch minimal');
+  }
+
+  const emptySteer = executeCliInput('/steer', baseCtx);
+  assert.equal(emptySteer.type, 'handled');
+  if (emptySteer.type === 'handled') {
+    assert.equal(emptySteer.steerInstruction, undefined);
+    assert.match(emptySteer.output, /Usage:/i);
+  }
+});

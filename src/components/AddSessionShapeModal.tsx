@@ -149,7 +149,7 @@ export function AddSessionShapeModal({
     e.preventDefault();
     const cleaned = name.trim();
     if (!cleaned) {
-      setError('Enter a session name so hermes-agent can isolate its thread.');
+      setError('Give your companion a name to continue.');
       return;
     }
     onCreate({
@@ -215,10 +215,10 @@ export function AddSessionShapeModal({
             id="add-braille-session-title"
             className="text-base font-semibold text-white"
           >
-            New Canvas Dot
+            New Companion
           </h2>
           <p className="text-xs text-zinc-400 mt-0.5">
-            Name your agent session and pick a live Braille companion silhouette
+            Name your companion and pick a live animated Braille character
           </p>
         </div>
 
@@ -363,7 +363,7 @@ export function AddSessionShapeModal({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1">
                   <label htmlFor="canvas-session-name" className="block text-xs font-medium text-zinc-200">
-                    Dot Name
+                    Companion Name
                   </label>
                   <input
                     id="canvas-session-name"
@@ -373,7 +373,7 @@ export function AddSessionShapeModal({
                       setName(e.target.value);
                       if (error) setError('');
                     }}
-                    placeholder="e.g. kitsune-lab"
+                    placeholder="e.g. Kitsune, Research Helper"
                     autoFocus
                     className="w-full rounded-lg bg-[#0D1016] border border-white/15 focus:border-[var(--ui-accent)] px-3 py-1.5 text-sm text-white placeholder:text-zinc-500 focus:outline-none"
                   />
@@ -619,7 +619,7 @@ export function AddSessionShapeModal({
             className="ui-accent-btn ui-tactile px-4 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 hover:opacity-90 transition-opacity cursor-pointer whitespace-nowrap"
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>Spawn Dot</span>
+            <span>Create Companion</span>
           </button>
         </div>
       </form>

@@ -12,7 +12,6 @@ import {
   X,
   RotateCcw,
   Terminal,
-  ListChecks,
   LayoutGrid,
   RefreshCw,
   Settings,
@@ -31,6 +30,7 @@ import {
   Home,
   MessageSquare,
   Activity,
+  ImagePlus,
 } from 'lucide-react';
 import type {
   ApprovalCard,
@@ -91,19 +91,20 @@ import {
 import { DEFAULT_UI_CONFIG, type UiCustomizationConfig } from '../utils/uiCustomization';
 import type { CreateDotSessionPayload } from './AddSessionShapeModal';
 import { AsciiPortraitCanvas } from './AsciiPortraitCanvas';
-import { BrailleHorizonCanvas } from './BrailleHorizonCanvas';
+import { BrailleAstrolabeCanvas } from './BrailleAstrolabeCanvas';
 import { BrailleSessionsCanvas } from './BrailleSessionsCanvas';
 import { ContextWindowMonitor } from './ContextWindowMonitor';
 import { DecodedText } from './DecodedText';
-import { HermesOperationsPanel } from './HermesOperationsPanel';
 import { InlineHermesPopover } from './InlineHermesPopover';
 import { JevRecallMonitor } from './JevRecallMonitor';
 import { useModelContextInfo } from '../hooks/useModelContextInfo';
+import { evaluateContextPressure, type ContextPressureLevel } from '../utils/metaHarness';
 import { formatCompactTokens } from '../utils/modelContextEngine';
-import { CommandTerminal } from './CommandTerminal';
 import { MobileWorkspaceBar } from './MobileWorkspaceBar';
 import { SlashCommandPalette } from './SlashCommandPalette';
 import { ThreadMessageContent, renderHighlightedText } from './ThreadMessageContent';
+import { ThreadImageGallery } from './ThreadImageGallery';
+import { extractMessageImages, formatAttachedImageMarkdown } from '../utils/threadImages';
 import { ThreadTaskBanner } from './ThreadTaskBanner';
 import { ThreadTraceTree } from './ThreadTraceTree';
 import { ThreadTurnMinimap } from './ThreadTurnMinimap';
@@ -115,7 +116,7 @@ import {
   type StatusPulseState,
 } from './ui';
 
-export type WorkspacePanelView = 'home' | 'canvas' | 'voice' | 'queue' | 'cli';
+export type WorkspacePanelView = 'home' | 'canvas' | 'voice';
 
 interface VoiceWorkspacePaneProps {
   channels: Channel[];
@@ -227,7 +228,6 @@ export function VoiceWorkspacePane({
   animateSpeechLine,
   entries,
   approvals,
-  brief,
   tasks,
   gatewayStatus,
   onRefreshGateway,
@@ -236,15 +236,12 @@ export function VoiceWorkspacePane({
   cronJobs,
   transportMode,
   onChangeTransportMode,
-  onCreateJob,
   onPauseJob,
   onResumeJob,
   onRunJob,
-  onDeleteJob,
   onApproveCard,
   onRejectCard,
   onClarifyCard,
-  onRunBriefCommand,
   onToggleTaskStatus,
   onConfirmTask,
   onReopenTask,
@@ -284,8 +281,6 @@ export function VoiceWorkspacePane({
   draftProfile = 'default',
   onChangeDraftProfile,
   onChangeSessionProfile,
-  onSaveProfile,
-  onDeleteProfile,
   uiConfig = DEFAULT_UI_CONFIG,
   onOpenStudio,
   onToggleJevRecall,
@@ -293,10 +288,17 @@ export function VoiceWorkspacePane({
 }: VoiceWorkspacePaneProps) {
   const [tick, setTick] = useState(0);
   const [input, setInput] = useState('');
+  const [pendingImages, setPendingImages] = useState<
+    Array<{ id: string; filename: string; path: string; previewUrl: string }>
+  >([]);
+  const [uploadingImages, setUploadingImages] = useState(false);
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [slashPaletteForced, setSlashPaletteForced] = useState(false);
   const [slashSelectedIndex, setSlashSelectedIndex] = useState(0);
   const [hermesInspectorOpen, setHermesInspectorOpen] = useState(false);
   const [contextMonitorOpen, setContextMonitorOpen] = useState(false);
+  const [dismissedPressureByChannel, setDismissedPressureByChannel] = useState<Record<string, ContextPressureLevel>>({});
   const [compactThreadHeader, setCompactThreadHeader] = useState(false);
   const [threadMoreMenuOpen, setThreadMoreMenuOpen] = useState(false);
   const [threadSearchOpen, setThreadSearchOpen] = useState(false);
@@ -384,14 +386,6 @@ export function VoiceWorkspacePane({
   );
   const activeProfile =
     activeCanvasSession?.profile || activeChannelObj?.profile || gatewayStatus?.profile || 'default';
-  const sessionCountByProfile = useMemo(() => {
-    const counts: Record<string, number> = {};
-    for (const ch of channels) {
-      const pid = ch.profile || 'default';
-      counts[pid] = (counts[pid] ?? 0) + 1;
-    }
-    return counts;
-  }, [channels]);
   const activeHermesSession = useMemo(
     () => hermesSessions.find((s) => s.channelId === activeChannel) ?? null,
     [hermesSessions, activeChannel]
@@ -488,6 +482,29 @@ export function VoiceWorkspacePane({
     skillsCount: skills?.length ?? gatewayStatus?.skillsCount ?? 0,
     toolsetsCount: toolsets?.length ?? gatewayStatus?.toolsets?.length ?? 0,
   });
+
+  const contextPressure = useMemo(
+    () => evaluateContextPressure(modelContext.usage),
+    [modelContext.usage]
+  );
+
+  useEffect(() => {
+    if (contextPressure.level === 'none') {
+      setDismissedPressureByChannel((prev) => {
+        if (!prev[activeChannel]) return prev;
+        const next = { ...prev };
+        delete next[activeChannel];
+        return next;
+      });
+    }
+  }, [activeChannel, contextPressure.level]);
+
+  const dismissedPressureLevel = dismissedPressureByChannel[activeChannel];
+  const showContextPressureBanner =
+    panelView === 'voice' &&
+    contextPressure.shouldSuggestHandoff &&
+    dismissedPressureLevel !== contextPressure.level &&
+    !(dismissedPressureLevel === 'critical' && contextPressure.level === 'warn');
 
   useEffect(() => {
     if (uiConfig.showJevRecall) {
@@ -963,14 +980,65 @@ export function VoiceWorkspacePane({
     ]
   );
 
+  const uploadImageFiles = async (fileList: FileList | File[]) => {
+    const imageFiles = Array.from(fileList)
+      .filter((f) => f.type.startsWith('image/'))
+      .slice(0, Math.max(0, 8 - pendingImages.length));
+    if (imageFiles.length === 0) return;
+    setUploadingImages(true);
+    try {
+      const uploaded: Array<{ id: string; filename: string; path: string; previewUrl: string }> = [];
+      for (const file of imageFiles) {
+        const dataUri = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = () => reject(new Error('Failed to read image'));
+          reader.readAsDataURL(file);
+        }).catch(() => '');
+        if (!dataUri) continue;
+        const resp = await fetch('/api/hermes/uploads', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            filename: file.name || 'pasted-image.png',
+            mimeType: file.type || 'image/png',
+            dataBase64: dataUri,
+          }),
+        }).catch(() => null);
+        if (!resp?.ok) continue;
+        const payload = (await resp.json().catch(() => null)) as
+          | { path?: string; filename?: string; previewUrl?: string }
+          | null;
+        if (payload?.path && payload?.previewUrl) {
+          uploaded.push({
+            id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            filename: payload.filename || file.name || 'image.png',
+            path: payload.path,
+            previewUrl: payload.previewUrl,
+          });
+        }
+      }
+      if (uploaded.length > 0) {
+        setPendingImages((prev) => [...prev, ...uploaded].slice(0, 8));
+      }
+    } finally {
+      setUploadingImages(false);
+    }
+  };
+
   const submitCurrentInput = () => {
     const trimmed = input.trim();
-    if (!trimmed) return;
+    if (!trimmed && pendingImages.length === 0) return;
+    const attachmentLines = pendingImages.map((img) =>
+      formatAttachedImageMarkdown(img.filename, img.path)
+    );
+    const combined = [trimmed, ...attachmentLines].filter(Boolean).join('\n');
     setInput('');
+    setPendingImages([]);
     setHistoryIdx(-1);
     setSlashPaletteForced(false);
     setHermesInspectorOpen(false);
-    onSubmitInput(trimmed, trimmed.startsWith('/') ? 'cli' : 'voice');
+    onSubmitInput(combined, trimmed.startsWith('/') && pendingImages.length === 0 ? 'cli' : 'voice');
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -1089,7 +1157,11 @@ export function VoiceWorkspacePane({
   const navTabItems: MorphTabItem<WorkspacePanelView>[] = useMemo(
     () => [
       { id: 'home', label: 'Home', icon: <Home className="w-3.5 h-3.5 shrink-0 opacity-80" /> },
-      { id: 'canvas', label: 'Canvas', icon: <LayoutGrid className="w-3.5 h-3.5 shrink-0 opacity-80" /> },
+      {
+        id: 'canvas',
+        label: canvasSessions.length > 0 ? `Canvas (${canvasSessions.length})` : 'Canvas',
+        icon: <LayoutGrid className="w-3.5 h-3.5 shrink-0 opacity-80" />,
+      },
       {
         id: 'voice',
         label:
@@ -1098,14 +1170,8 @@ export function VoiceWorkspacePane({
             : 'Thread',
         icon: <MessageSquare className="w-3.5 h-3.5 shrink-0 opacity-80" />,
       },
-      {
-        id: 'queue',
-        label: pendingApprovals.length > 0 ? `Queue (${pendingApprovals.length})` : 'Queue',
-        icon: <ListChecks className="w-3.5 h-3.5 shrink-0 opacity-80" />,
-      },
-      { id: 'cli', label: 'CLI', icon: <Terminal className="w-3.5 h-3.5 shrink-0 opacity-80" /> },
     ],
-    [activeChannelRunningTaskCount, pendingApprovals.length]
+    [activeChannelRunningTaskCount, canvasSessions.length]
   );
 
   const handlePointerMove = (e: React.PointerEvent<HTMLElement>) => {
@@ -1154,8 +1220,152 @@ export function VoiceWorkspacePane({
           }}
         />
 
+        {showContextPressureBanner && (
+          <div
+            data-testid="context-pressure-banner"
+            role="status"
+            className={`lg:max-w-[740px] lg:mx-auto w-full mb-2 px-3 py-2 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs backdrop-blur-md ${
+              contextPressure.level === 'critical'
+                ? 'border-rose-400/35 bg-rose-500/[0.10] text-rose-100'
+                : 'border-amber-400/30 bg-amber-500/[0.08] text-amber-100'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              <span
+                aria-hidden="true"
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  contextPressure.level === 'critical'
+                    ? 'bg-rose-400 motion-safe:animate-pulse motion-safe-only'
+                    : 'bg-amber-300'
+                }`}
+              />
+              <div className="min-w-0">
+                <div className="font-medium truncate">{contextPressure.headline}</div>
+                <div className="hidden sm:block font-mono text-[10.5px] text-zinc-300/85 truncate">
+                  {contextPressure.detail}
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                data-testid="context-pressure-handoff-btn"
+                disabled={activeIsThinking}
+                onClick={() => {
+                  setDismissedPressureByChannel((prev) => ({
+                    ...prev,
+                    [activeChannel]: contextPressure.level,
+                  }));
+                  onSubmitInput('/handoff', 'cli');
+                }}
+                className="ui-accent-btn h-7 px-2.5 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 hover:opacity-90 transition-opacity disabled:opacity-45 cursor-pointer"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Handoff</span>
+              </button>
+              <button
+                type="button"
+                data-testid="context-pressure-inspect-btn"
+                onClick={() => {
+                  setContextMonitorOpen(true);
+                  if (uiConfig.showJevRecall && onToggleJevRecall) {
+                    onToggleJevRecall();
+                  }
+                }}
+                className="h-7 px-2 rounded-lg border border-white/14 bg-white/[0.05] hover:bg-white/[0.1] text-[11px] text-zinc-200 hover:text-white transition-colors cursor-pointer"
+              >
+                Inspect
+              </button>
+              <button
+                type="button"
+                data-testid="context-pressure-dismiss-btn"
+                aria-label="Dismiss context pressure notice"
+                onClick={() =>
+                  setDismissedPressureByChannel((prev) => ({
+                    ...prev,
+                    [activeChannel]: contextPressure.level,
+                  }))
+                }
+                className="w-7 h-7 rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.08] inline-flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {(pendingImages.length > 0 || uploadingImages) && (
+          <div
+            data-testid="composer-image-attachments"
+            className="lg:max-w-[740px] lg:mx-auto w-full mb-2 px-2.5 py-2 rounded-xl border border-white/12 bg-[#11141B]/92 flex flex-wrap items-center gap-2"
+          >
+            {pendingImages.map((img) => (
+              <div
+                key={img.id}
+                className="group/chip relative flex items-center gap-2 rounded-lg border border-white/12 bg-black/45 p-1 pr-2 max-w-[200px]"
+              >
+                <img
+                  src={img.previewUrl}
+                  alt={img.filename}
+                  className="w-9 h-9 rounded-md object-cover bg-black/60 shrink-0"
+                />
+                <span className="font-mono text-[10.5px] text-zinc-200 truncate">
+                  {img.filename}
+                </span>
+                <button
+                  type="button"
+                  aria-label={`Remove ${img.filename}`}
+                  onClick={() =>
+                    setPendingImages((prev) => prev.filter((item) => item.id !== img.id))
+                  }
+                  className="w-5 h-5 rounded-md text-zinc-400 hover:text-white hover:bg-white/12 inline-flex items-center justify-center shrink-0 cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            ))}
+            {uploadingImages && (
+              <span className="font-mono text-[11px] text-zinc-400 px-1">
+                Attaching image…
+              </span>
+            )}
+          </div>
+        )}
+
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/*"
+          multiple
+          className="hidden"
+          onChange={(e) => {
+            if (e.target.files?.length) {
+              void uploadImageFiles(e.target.files);
+            }
+            e.target.value = '';
+          }}
+        />
+
         <form
           onSubmit={handleSubmit}
+          onDragOver={(e) => {
+            if (Array.from(e.dataTransfer.types || []).includes('Files')) {
+              e.preventDefault();
+              setIsDraggingFiles(true);
+            }
+          }}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              setIsDraggingFiles(false);
+            }
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            setIsDraggingFiles(false);
+            if (e.dataTransfer.files?.length) {
+              void uploadImageFiles(e.dataTransfer.files);
+            }
+          }}
           className={`lg:max-w-[740px] lg:mx-auto w-full flex flex-col lg:flex-row lg:items-end gap-1.5 lg:gap-2 rounded-[22px] lg:rounded-xl border px-3 py-2.5 lg:px-3 lg:py-2 transition-colors duration-150 ${
             uiConfig.composerStyle === 'minimal'
               ? 'border-white/10 bg-[#11141B]/85 shadow-none'
@@ -1163,7 +1373,7 @@ export function VoiceWorkspacePane({
               ? 'border-white/16 bg-[#11141B]/94 shadow-[0_14px_38px_rgba(0,0,0,0.52)]'
               : 'shadow-[0_-6px_28px_rgba(0,0,0,0.42)] lg:shadow-none'
           } ${
-            voiceState.isListening
+            isDraggingFiles || voiceState.isListening
               ? 'border-[var(--ui-accent)] bg-[#131722]/96'
               : uiConfig.composerStyle === 'docked'
               ? 'ui-composer-docked'
@@ -1190,6 +1400,16 @@ export function VoiceWorkspacePane({
             >
               <Slash className="w-3.5 h-3.5" />
             </button>
+            <button
+              type="button"
+              data-testid="composer-attach-image-btn"
+              onClick={() => fileInputRef.current?.click()}
+              aria-label="Attach images"
+              title="Attach images (or paste / drop)"
+              className="hidden lg:flex w-8 h-8 rounded-lg border border-white/[0.08] bg-white/[0.03] text-zinc-400 hover:text-white hover:border-white/20 items-center justify-center transition-colors shrink-0 cursor-pointer"
+            >
+              <ImagePlus className="w-3.5 h-3.5" />
+            </button>
 
             <label htmlFor="hermes-voice-input" className="sr-only">
               Voice transcript or command input
@@ -1207,6 +1427,15 @@ export function VoiceWorkspacePane({
                 }
               }}
               onKeyDown={handleKeyDown}
+              onPaste={(e) => {
+                const files = Array.from(e.clipboardData?.files || []).filter((f) =>
+                  f.type.startsWith('image/')
+                );
+                if (files.length > 0) {
+                  e.preventDefault();
+                  void uploadImageFiles(files);
+                }
+              }}
               placeholder={composerPlaceholder}
               className="flex-1 min-w-0 bg-transparent text-[14px] lg:text-sm text-white placeholder:text-zinc-500 focus:outline-none py-1.5 px-1 lg:px-0 resize-none leading-[20px] min-h-[32px] max-h-[132px] overflow-y-auto cyber-scroll"
             />
@@ -1234,6 +1463,15 @@ export function VoiceWorkspacePane({
               >
                 <Slash className="w-3.5 h-3.5" />
                 <span>Commands</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                aria-label="Attach images"
+                title="Attach images"
+                className="w-9 h-9 rounded-full border border-white/10 bg-white/[0.06] text-zinc-300 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <ImagePlus className="w-4 h-4" />
               </button>
             </div>
 
@@ -1272,12 +1510,12 @@ export function VoiceWorkspacePane({
 
               <button
                 type="submit"
-                disabled={!input.trim()}
+                disabled={!input.trim() && pendingImages.length === 0}
                 data-testid="composer-send-btn"
                 aria-label="Send message or command"
-                title={input.trim() ? 'Send' : 'Type a prompt or /command'}
+                title={input.trim() || pendingImages.length > 0 ? 'Send' : 'Type a prompt or /command'}
                 className={`w-9 h-9 lg:w-8 lg:h-8 rounded-full lg:rounded-lg flex items-center justify-center transition-all duration-150 shrink-0 ${
-                  input.trim()
+                  input.trim() || pendingImages.length > 0
                     ? 'ui-accent-btn hover:opacity-90 active:scale-95 cursor-pointer'
                     : 'bg-white/[0.05] border border-white/10 text-zinc-500 cursor-not-allowed'
                 }`}
@@ -1381,112 +1619,29 @@ export function VoiceWorkspacePane({
             <button
               type="button"
               data-testid="inline-hermes-trigger"
-              aria-expanded={
-                (panelView === 'home' || panelView === 'voice') ? hermesInspectorOpen : undefined
-              }
+              aria-expanded={hermesInspectorOpen}
               onClick={() => {
-                if (panelView === 'home' || panelView === 'voice') {
-                  setHermesInspectorOpen((v) => !v);
-                } else {
-                  onChangePanelView('queue');
-                }
+                setContextMonitorOpen(false);
+                setHermesInspectorOpen((v) => !v);
               }}
-              title={
-                panelView === 'home' || panelView === 'voice'
-                  ? 'Inline Hermes Agent controls (profiles, skills, toolsets, transport & cron)'
-                  : 'Open Queue & Gateway status'
-              }
+              title="Hermes status, profiles, skills & tools"
               className={`ui-tactile h-8 px-2.5 rounded-lg border text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                (panelView === 'home' || panelView === 'voice') && hermesInspectorOpen
+                hermesInspectorOpen
                   ? 'border-[rgba(var(--ui-accent-rgb),0.5)] bg-[rgba(var(--ui-accent-rgb),0.16)] text-white'
                   : 'border-white/10 bg-white/[0.03] text-zinc-300 hover:text-white hover:border-white/25'
               }`}
             >
               <StatusPulse
-                state={gatewayStatus?.connected ? 'live' : 'error'}
+                state={gatewayStatus?.connected ? 'live' : 'idle'}
                 size="sm"
               />
               <span>Hermes</span>
-              {(skills?.length ?? 0) + (toolsets?.length ?? 0) > 0 && (
-                <span className="font-mono text-[10px] text-zinc-400 tabular-nums">
-                  {(skills?.length ?? 0) + (toolsets?.length ?? 0)}
+              {pendingApprovals.length > 0 && (
+                <span className="font-mono text-[10px] text-amber-300 tabular-nums">
+                  {pendingApprovals.length}
                 </span>
               )}
             </button>
-
-            {uiConfig.showContextMeter && (
-              <button
-                type="button"
-                data-testid="topbar-context-meter"
-                aria-pressed={contextMonitorOpen}
-                aria-label={`Context window ${modelContext.usage.usedPct.toFixed(1)}% used of ${formatCompactTokens(modelContext.usage.contextWindow)} on ${modelContext.usage.model.displayName}`}
-                title={`${modelContext.usage.model.displayName} · ${modelContext.usage.usedTokens.toLocaleString()} / ${modelContext.usage.contextWindow.toLocaleString()} tokens (${modelContext.usage.usedPct.toFixed(1)}%)`}
-                onClick={() => {
-                  const nextOpen = !contextMonitorOpen;
-                  setContextMonitorOpen(nextOpen);
-                  if (nextOpen) {
-                    setHermesInspectorOpen(false);
-                    if (uiConfig.showJevRecall && onToggleJevRecall) {
-                      onToggleJevRecall();
-                    }
-                  }
-                }}
-                className={`ui-tactile h-8 px-2.5 rounded-lg border text-xs font-medium flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  contextMonitorOpen
-                    ? 'border-[rgba(var(--ui-accent-rgb),0.55)] bg-[rgba(var(--ui-accent-rgb),0.18)] text-white'
-                    : 'border-white/10 bg-white/[0.03] text-zinc-300 hover:text-white hover:border-white/25'
-                }`}
-              >
-                <span
-                  aria-hidden="true"
-                  className="w-6 h-1.5 rounded-full bg-white/12 overflow-hidden shrink-0"
-                >
-                  <span
-                    className={`block h-full rounded-full transition-all duration-300 ${
-                      modelContext.usage.status === 'critical'
-                        ? 'bg-rose-400'
-                        : modelContext.usage.status === 'warning'
-                        ? 'bg-amber-400'
-                        : modelContext.usage.status === 'elevated'
-                        ? 'bg-sky-400'
-                        : 'bg-[var(--ui-accent-bright)]'
-                    }`}
-                    style={{ width: `${Math.max(4, Math.min(100, modelContext.usage.usedPct))}%` }}
-                  />
-                </span>
-                <span className="font-mono text-[11px] tabular-nums text-zinc-200">
-                  {modelContext.usage.usedPct < 10
-                    ? `${modelContext.usage.usedPct.toFixed(1)}%`
-                    : `${Math.round(modelContext.usage.usedPct)}%`}
-                </span>
-                <span className="hidden xl:inline font-mono text-[10.5px] text-zinc-500 tabular-nums">
-                  {formatCompactTokens(modelContext.usage.contextWindow)}
-                </span>
-              </button>
-            )}
-
-            {onToggleJevRecall && (
-              <button
-                type="button"
-                data-testid="topbar-jev-recall-toggle"
-                aria-pressed={uiConfig.showJevRecall}
-                onClick={() => {
-                  if (!uiConfig.showJevRecall) {
-                    setContextMonitorOpen(false);
-                  }
-                  onToggleJevRecall();
-                }}
-                title="Toggle Jev × uniichat-recall accuracy projection graph & Hermes SKILL.md"
-                className={`ui-tactile h-8 px-2.5 rounded-lg border text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  uiConfig.showJevRecall
-                    ? 'border-[rgba(var(--ui-accent-rgb),0.55)] bg-[rgba(var(--ui-accent-rgb),0.18)] text-white'
-                    : 'border-white/10 bg-white/[0.03] text-zinc-300 hover:text-white hover:border-white/25'
-                }`}
-              >
-                <Activity className="w-3.5 h-3.5 text-[var(--ui-accent-soft)] shrink-0" />
-                <span>Recall</span>
-              </button>
-            )}
 
             <button
               type="button"
@@ -1564,6 +1719,14 @@ export function VoiceWorkspacePane({
             onSelectModel={modelContext.setSelectedModelId}
             onRefresh={() => void modelContext.refresh(true)}
             onClose={() => setContextMonitorOpen(false)}
+            onHandoffSession={
+              scopedEntries.length > 0
+                ? () => {
+                    setContextMonitorOpen(false);
+                    onSubmitInput('/handoff', 'cli');
+                  }
+                : undefined
+            }
             onStartNewSession={
               onStartNewSession
                 ? () => {
@@ -1614,114 +1777,113 @@ export function VoiceWorkspacePane({
         </div>
       )}
 
-      {/* Center Stage: Simplified Character Home View OR Compact Header + Thread/Queue/CLI */}
+      {/* Center Stage: Simplified Character Home View OR Companion Studio OR Thread */}
       {isHomeOverview ? (
         <div
           key="view-home"
           ref={portraitWrapRef}
           data-testid="home-character-overview"
-          className="ui-view-enter relative z-10 flex-1 min-h-0 overflow-y-auto cyber-scroll flex flex-col items-center px-5 sm:px-10 pt-2 pb-32 sm:pb-36 lg:pb-28"
+          className="ui-view-enter relative z-10 flex-1 min-h-0 overflow-y-auto cyber-scroll flex flex-col items-center px-5 sm:px-10 pt-2 pb-10 sm:pb-12"
         >
-          <div className="my-auto w-full flex flex-col items-center">
-          {uiConfig.portraitVisible && (
-            <div
-              className="relative flex flex-col items-center justify-center transition-transform duration-200"
-              style={{ transform: 'scale(var(--ui-portrait-scale, 1))' }}
-            >
-              <div
-                aria-hidden="true"
-                className={`absolute inset-0 -m-12 rounded-full pointer-events-none transition-opacity duration-300 ${
-                  activeIsSpeaking || voiceState.isListening
-                    ? 'ui-halo-pulse opacity-100'
-                    : 'ui-halo-idle opacity-75'
-                }`}
-                style={{
-                  background:
-                    effectiveMood === 'thinking'
-                      ? 'radial-gradient(circle at 50% 48%, rgba(245, 158, 11, 0.17) 0%, rgba(245, 158, 11, 0.05) 44%, transparent 72%)'
-                      : effectiveMood === 'alert'
-                      ? 'radial-gradient(circle at 50% 48%, rgba(244, 63, 94, 0.16) 0%, rgba(244, 63, 94, 0.05) 44%, transparent 72%)'
-                      : 'radial-gradient(circle at 50% 48%, rgba(var(--ui-accent-rgb), 0.16) 0%, rgba(var(--ui-accent-rgb), 0.05) 44%, transparent 72%)',
-                }}
-              />
-              <div className="relative z-10">
-                <AsciiPortraitCanvas
-                  variant="stage"
-                  mood={effectiveMood}
-                  viseme={viseme}
-                  eyeState={portraitEyeState}
-                  energy={energy}
-                  isSpeaking={activeIsSpeaking}
-                  isListening={voiceState.isListening}
-                  lookTargetRef={lookTargetRef}
-                  tintHex={effectivePortraitTint}
-                  dotProfile={uiConfig.brailleDotProfile}
-                  bloom={uiConfig.brailleBloom}
-                  speedScale={uiConfig.animationSpeed}
-                  reducedMotionOverride={uiConfig.reducedMotion}
-                  onStatusChange={setPortraitStatus}
-                  onClick={onCycleMood}
-                />
-              </div>
+          <div className="relative z-10 my-auto w-full flex flex-col items-center">
+          {(uiConfig.portraitVisible || uiConfig.horizonVisible) && (
+            <div className="relative flex items-center justify-center w-[min(94vw,560px)] h-[min(82vw,390px)] sm:w-[620px] sm:h-[430px] shrink-0">
+              {/* Celestial 16x16 Blue-Noise Braille Astrolabe Centerpiece concentrically framing the portrait */}
+              {uiConfig.horizonVisible && (
+                <div
+                  className="pointer-events-none absolute inset-0 z-0"
+                  style={{ opacity: Math.min(1, Math.max(0.6, uiConfig.horizonOpacity + 0.16)) }}
+                >
+                  <BrailleAstrolabeCanvas
+                    mood={effectiveMood}
+                    energy={energy}
+                    isActive={activeIsSpeaking || voiceState.isListening}
+                    isThinking={activeIsThinking}
+                    frequencyBands={voiceState.frequencyBands}
+                    lookTargetRef={lookTargetRef}
+                    tintHex={effectivePortraitTint}
+                    dotProfile={uiConfig.brailleDotProfile}
+                    bloom={uiConfig.brailleBloom}
+                    speedScale={uiConfig.animationSpeed}
+                    reducedMotionOverride={uiConfig.reducedMotion}
+                  />
+                </div>
+              )}
+
+              {uiConfig.portraitVisible && (
+                <div
+                  className="relative z-10 flex flex-col items-center justify-center transition-transform duration-200"
+                  style={{ transform: 'scale(var(--ui-portrait-scale, 1))' }}
+                >
+                  <div
+                    aria-hidden="true"
+                    className={`absolute inset-0 -m-8 rounded-full pointer-events-none transition-opacity duration-300 ${
+                      activeIsSpeaking || voiceState.isListening
+                        ? 'ui-halo-pulse opacity-100'
+                        : 'ui-halo-idle opacity-75'
+                    }`}
+                    style={{
+                      background:
+                        effectiveMood === 'thinking'
+                          ? 'radial-gradient(circle at 50% 48%, rgba(245, 158, 11, 0.17) 0%, rgba(245, 158, 11, 0.05) 44%, transparent 72%)'
+                          : effectiveMood === 'alert'
+                          ? 'radial-gradient(circle at 50% 48%, rgba(244, 63, 94, 0.16) 0%, rgba(244, 63, 94, 0.05) 44%, transparent 72%)'
+                          : 'radial-gradient(circle at 50% 48%, rgba(var(--ui-accent-rgb), 0.16) 0%, rgba(var(--ui-accent-rgb), 0.05) 44%, transparent 72%)',
+                    }}
+                  />
+                  <div className="relative z-10">
+                    <AsciiPortraitCanvas
+                      variant="stage"
+                      mood={effectiveMood}
+                      viseme={viseme}
+                      eyeState={portraitEyeState}
+                      energy={energy}
+                      isSpeaking={activeIsSpeaking}
+                      isListening={voiceState.isListening}
+                      lookTargetRef={lookTargetRef}
+                      tintHex={effectivePortraitTint}
+                      dotProfile={uiConfig.brailleDotProfile}
+                      bloom={uiConfig.brailleBloom}
+                      speedScale={uiConfig.animationSpeed}
+                      reducedMotionOverride={uiConfig.reducedMotion}
+                      onStatusChange={setPortraitStatus}
+                      onClick={onCycleMood}
+                    />
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
           {uiConfig.statusReadoutVisible && (
             <>
-              <div
-                data-testid={gatewayStatus && !gatewayStatus.connected ? 'gateway-offline-banner' : undefined}
-                className="relative z-10 flex flex-wrap items-center justify-center gap-2 mt-2.5 text-xs text-zinc-300"
-              >
+              <div className="relative z-10 flex flex-wrap items-center justify-center gap-2 mt-1 text-xs text-zinc-300">
                 <StatusPulse
-                  state={gatewayStatus && !gatewayStatus.connected ? 'error' : statusPulseState}
+                  state={statusPulseState}
                   size="sm"
                 />
-                <span
-                  className={
-                    gatewayStatus && !gatewayStatus.connected
-                      ? 'font-mono text-rose-200/90'
-                      : 'text-zinc-200'
-                  }
-                >
-                  {gatewayStatus && !gatewayStatus.connected ? 'Gateway offline' : statusText}
+                <span className="text-zinc-200 font-medium">
+                  {statusText === 'Standby' ? 'Ready' : statusText}
                 </span>
                 <span aria-hidden="true" className="text-zinc-600">·</span>
-                {isHomeNewDraft && profiles.length > 1 && onChangeDraftProfile ? (
-                  <select
-                    data-testid="home-profile-select"
-                    aria-label="Hermes profile for new session"
-                    value={draftProfile}
-                    onChange={(e) => onChangeDraftProfile(e.target.value)}
-                    className="rounded-md bg-black/40 border border-white/15 px-1.5 py-0.5 font-mono text-[11px] text-[var(--ui-accent-soft)] focus:outline-none focus:border-[var(--ui-accent)]"
-                  >
-                    {profiles.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        @{p.id}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <button
-                    type="button"
-                    data-testid="home-session-badge"
-                    onClick={() => setHermesInspectorOpen((v) => !v)}
-                    title="Inspect Hermes Agent profiles, skills, toolsets, transport & cron"
-                    className="font-mono text-[11px] text-[var(--ui-accent-soft)] hover:text-white transition-colors cursor-pointer"
-                  >
-                    {isHomeNewDraft || !activeChannel
-                      ? `@${draftProfile}`
-                      : `${activeDotLabel?.primaryLabel ?? `#${activeChannel}`} · @${activeProfile}`}
-                  </button>
-                )}
-                {gatewayStatus && !gatewayStatus.connected && onRefreshGateway && (
+                <button
+                  type="button"
+                  onClick={onCycleMood}
+                  className="font-mono text-[11px] text-zinc-400 hover:text-white transition-colors cursor-pointer"
+                >
+                  {effectiveMood}
+                </button>
+                {!isHomeNewDraft && activeChannel && (
                   <>
                     <span aria-hidden="true" className="text-zinc-600">·</span>
                     <button
                       type="button"
-                      onClick={() => void onRefreshGateway()}
-                      className="ui-tactile font-mono text-[11px] text-zinc-300 hover:text-white underline underline-offset-4 decoration-white/25 transition-colors cursor-pointer"
+                      data-testid="home-session-badge"
+                      onClick={() => setHermesInspectorOpen((v) => !v)}
+                      title="Inspect Hermes session controls"
+                      className="font-mono text-[11px] text-[var(--ui-accent-soft)] hover:text-white transition-colors cursor-pointer"
                     >
-                      Retry
+                      {activeDotLabel?.primaryLabel ?? `#${activeChannel}`}
                     </button>
                   </>
                 )}
@@ -1734,7 +1896,7 @@ export function VoiceWorkspacePane({
                 >
                   {activeIsThinking ? (
                     <DecodedText
-                      text={`Routing turn inside ${activeDotLabel?.promptTarget ?? activeHermesSessionId}...`}
+                      text={`Working on ${activeDotLabel?.promptTarget ?? activeHermesSessionId}...`}
                       animate={!uiConfig.reducedMotion}
                       speedMultiplier={uiConfig.animationSpeed}
                     />
@@ -1777,7 +1939,10 @@ export function VoiceWorkspacePane({
                       onPauseJob={onPauseJob}
                       onResumeJob={onResumeJob}
                       onRunJob={onRunJob}
-                      onOpenOperations={() => onChangePanelView('queue')}
+                      onOpenOperations={() => {
+                        setHermesInspectorOpen(false);
+                        onOpenStudio?.();
+                      }}
                       onRunPromptOrCommand={(text) =>
                         onSubmitInput(text, text.startsWith('/') ? 'cli' : 'voice')
                       }
@@ -1794,23 +1959,14 @@ export function VoiceWorkspacePane({
                       <span className="font-mono text-[11px] text-[var(--ui-accent-soft)] truncate">
                         {homeCommandOutput.command}
                       </span>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => onChangePanelView('cli')}
-                          className="font-mono text-[10.5px] text-zinc-400 hover:text-white cursor-pointer"
-                        >
-                          Open CLI
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onDismissHomeCommandOutput?.()}
-                          aria-label="Dismiss command output"
-                          className="text-zinc-400 hover:text-white cursor-pointer"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onDismissHomeCommandOutput?.()}
+                        aria-label="Dismiss command output"
+                        className="text-zinc-400 hover:text-white cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
                     </div>
                     <pre className="font-mono text-[11px] leading-relaxed text-zinc-200 whitespace-pre-wrap break-words max-h-[180px] overflow-y-auto cyber-scroll">
                       {homeCommandOutput.output}
@@ -1882,7 +2038,7 @@ export function VoiceWorkspacePane({
                     {pendingApprovals.length > 0 && (
                       <button
                         type="button"
-                        onClick={() => onChangePanelView('queue')}
+                        onClick={() => setHermesInspectorOpen(true)}
                         className="ui-tactile text-amber-300/90 hover:text-amber-200 underline underline-offset-4 decoration-amber-400/35 transition-colors cursor-pointer"
                       >
                         Review {pendingApprovals.length} pending {pendingApprovals.length === 1 ? 'approval' : 'approvals'}
@@ -1896,39 +2052,90 @@ export function VoiceWorkspacePane({
           </div>
         </div>
       ) : panelView === 'canvas' ? (
-        <BrailleSessionsCanvas
-          sessions={canvasSessions}
-          pins={canvasPins}
-          hermesSessions={hermesSessions}
-          approvals={approvals}
-          thinkingByChannel={thinkingByChannel}
-          speakingChannel={speakingChannel}
-          activeChannel={activeChannel}
-          entries={entries}
-          voiceState={voiceState}
-          viseme={viseme}
-          dotProfile={uiConfig.brailleDotProfile}
-          bloom={uiConfig.brailleBloom}
-          horizonStyle={uiConfig.horizonStyle}
-          speedScale={uiConfig.animationSpeed}
-          reducedMotionOverride={uiConfig.reducedMotion}
-          profiles={profiles}
-          defaultProfile={draftProfile}
-          onSelectSession={onSelectCanvasSession}
-          onMoveSession={onMoveCanvasSession}
-          onAddSession={onAddCanvasSession}
-          onUpdateDotConfig={onUpdateDotConfig}
-          onAddPin={onAddCanvasPin}
-          onMovePin={onMoveCanvasPin}
-          onRemovePin={onRemoveCanvasPin}
-          onSubmitSessionMessage={onSubmitSessionInput}
-          onToggleListening={onToggleListening}
-          onArrangeFormation={(formation) => onAutoArrangeCanvas(formation)}
-          onCycleSessionMood={onCycleSessionMood}
-          onResetSession={onResetSession}
-          onRemoveSession={onRemoveCanvasSession}
-          onOpenSessionThread={onOpenSessionThread}
-        />
+        <div className="relative flex-1 min-h-0 flex flex-col">
+          {hermesInspectorOpen && (
+            <>
+              <div
+                aria-hidden="true"
+                onClick={() => setHermesInspectorOpen(false)}
+                className="absolute inset-0 z-20 bg-black/38 backdrop-blur-[2px]"
+              />
+              <div className="absolute inset-x-0 top-2 px-3.5 sm:px-8 z-30 pointer-events-none">
+                <div className="pointer-events-auto">
+                  <InlineHermesPopover
+                    open={hermesInspectorOpen}
+                    onClose={() => setHermesInspectorOpen(false)}
+                    activeChannel={activeChannel}
+                    activeSessionId={activeHermesSessionId}
+                    activeProfile={activeProfile}
+                    isHomeDraft={false}
+                    gatewayStatus={gatewayStatus}
+                    skills={skills}
+                    toolsets={toolsets}
+                    cronJobs={cronJobs}
+                    approvals={approvals}
+                    profiles={profiles}
+                    transportMode={transportMode}
+                    onRefreshGateway={onRefreshGateway}
+                    onChangeTransportMode={onChangeTransportMode}
+                    onSelectProfile={(pid) => {
+                      if (activeChannel) {
+                        onChangeSessionProfile?.(activeChannel, pid);
+                      } else {
+                        onChangeDraftProfile?.(pid);
+                      }
+                    }}
+                    onApproveCard={onApproveCard}
+                    onRejectCard={onRejectCard}
+                    onPauseJob={onPauseJob}
+                    onResumeJob={onResumeJob}
+                    onRunJob={onRunJob}
+                    onOpenOperations={() => {
+                      setHermesInspectorOpen(false);
+                      onOpenStudio?.();
+                    }}
+                    onRunPromptOrCommand={(text) =>
+                      onSubmitInput(text, text.startsWith('/') ? 'cli' : 'voice')
+                    }
+                  />
+                </div>
+              </div>
+            </>
+          )}
+          <BrailleSessionsCanvas
+            sessions={canvasSessions}
+            pins={canvasPins}
+            hermesSessions={hermesSessions}
+            approvals={approvals}
+            thinkingByChannel={thinkingByChannel}
+            speakingChannel={speakingChannel}
+            activeChannel={activeChannel}
+            entries={entries}
+            voiceState={voiceState}
+            viseme={viseme}
+            dotProfile={uiConfig.brailleDotProfile}
+            bloom={uiConfig.brailleBloom}
+            horizonStyle={uiConfig.horizonStyle}
+            speedScale={uiConfig.animationSpeed}
+            reducedMotionOverride={uiConfig.reducedMotion}
+            profiles={profiles}
+            defaultProfile={draftProfile}
+            onSelectSession={onSelectCanvasSession}
+            onMoveSession={onMoveCanvasSession}
+            onAddSession={onAddCanvasSession}
+            onUpdateDotConfig={onUpdateDotConfig}
+            onAddPin={onAddCanvasPin}
+            onMovePin={onMoveCanvasPin}
+            onRemovePin={onRemoveCanvasPin}
+            onSubmitSessionMessage={onSubmitSessionInput}
+            onToggleListening={onToggleListening}
+            onArrangeFormation={(formation) => onAutoArrangeCanvas(formation)}
+            onCycleSessionMood={onCycleSessionMood}
+            onResetSession={onResetSession}
+            onRemoveSession={onRemoveCanvasSession}
+            onOpenSessionThread={onOpenSessionThread}
+          />
+        </div>
       ) : (
         <div className="relative flex-1 min-h-0 min-w-0 flex flex-row overflow-hidden">
           <div className="flex-1 min-w-0 flex flex-col min-h-0">
@@ -1982,16 +2189,16 @@ export function VoiceWorkspacePane({
                     <div className="flex items-center gap-1.5 min-w-0">
                       <StatusPulse
                         size="sm"
-                        state={gatewayStatus && !gatewayStatus.connected ? 'error' : statusPulseState}
+                        state={gatewayStatus && !gatewayStatus.connected ? 'idle' : statusPulseState}
                       />
                       <span
                         className={
                           gatewayStatus && !gatewayStatus.connected
-                            ? 'font-mono text-rose-200/90 shrink-0'
+                            ? 'text-zinc-300 shrink-0'
                             : 'text-white/95 shrink-0'
                         }
                       >
-                        {gatewayStatus && !gatewayStatus.connected ? 'Gateway offline' : statusText}
+                        {gatewayStatus && !gatewayStatus.connected ? 'Ready' : statusText}
                       </span>
                       <span aria-hidden="true" className="text-zinc-600 shrink-0">·</span>
                       <button
@@ -2204,38 +2411,12 @@ export function VoiceWorkspacePane({
                   </div>
                 )}
 
-                {panelView === 'voice' && uiConfig.horizonVisible ? (
-                  <div
-                    aria-hidden="true"
-                    className="w-full max-w-[740px] px-8 mt-1.5 h-[22px] overflow-hidden"
-                    style={{
-                      opacity:
-                        activeIsSpeaking || voiceState.isListening || activeIsThinking
-                          ? Math.max(0.74, uiConfig.horizonOpacity)
-                          : Math.min(0.68, Math.max(0.50, uiConfig.horizonOpacity * 0.85)),
-                    }}
-                  >
-                    <BrailleHorizonCanvas
-                      energy={activeIsThinking && !activeIsSpeaking ? 0.28 : energy}
-                      isActive={activeIsSpeaking || voiceState.isListening || activeIsThinking}
-                      frequencyBands={voiceState.frequencyBands}
-                      lookTargetRef={lookTargetRef}
-                      tintHex={activeIsThinking && !activeIsSpeaking ? '#F59E0B' : null}
-                      dotProfile={uiConfig.brailleDotProfile}
-                      bloom={uiConfig.brailleBloom}
-                      horizonStyle="ribbon"
-                      speedScale={uiConfig.animationSpeed}
-                      reducedMotionOverride={uiConfig.reducedMotion}
-                    />
-                  </div>
-                ) : (
-                  <div
-                    aria-hidden="true"
-                    className="w-full max-w-[740px] px-8 mt-2.5"
-                  >
-                    <div className="h-px w-full bg-gradient-to-r from-transparent via-white/[0.08] to-transparent" />
-                  </div>
-                )}
+                <div
+                  aria-hidden="true"
+                  className="w-full max-w-[740px] px-8 mt-2.5"
+                >
+                  <div className="h-px w-full bg-gradient-to-r from-transparent via-white/[0.08] to-transparent" />
+                </div>
               </div>
             ) : (
               panelView === 'voice' && (
@@ -2310,7 +2491,26 @@ export function VoiceWorkspacePane({
                           >
                             <span className="truncate">{modelContext.usage.model.displayName}</span>
                             <span aria-hidden="true" className="text-zinc-600">·</span>
-                            <span className="tabular-nums text-zinc-300">
+                            {contextPressure.shouldSuggestHandoff && (
+                              <span
+                                aria-hidden="true"
+                                data-testid="thread-context-pressure-dot"
+                                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                  contextPressure.level === 'critical'
+                                    ? 'bg-rose-400 motion-safe:animate-pulse motion-safe-only'
+                                    : 'bg-amber-300'
+                                }`}
+                              />
+                            )}
+                            <span
+                              className={`tabular-nums ${
+                                contextPressure.level === 'critical'
+                                  ? 'text-rose-300 font-semibold'
+                                  : contextPressure.level === 'warn'
+                                  ? 'text-amber-300 font-medium'
+                                  : 'text-zinc-300'
+                              }`}
+                            >
                               {modelContext.usage.usedPct.toFixed(1)}% / {formatCompactTokens(modelContext.usage.contextWindow)}
                             </span>
                           </button>
@@ -2453,26 +2653,6 @@ export function VoiceWorkspacePane({
                       </div>
                     </div>
                   </div>
-                  {uiConfig.horizonVisible && (
-                    <div
-                      aria-hidden="true"
-                      className="w-full max-w-[740px] mx-auto px-8 pb-1 h-[14px] overflow-hidden"
-                      style={{ opacity: Math.min(0.6, uiConfig.horizonOpacity * 0.8) }}
-                    >
-                      <BrailleHorizonCanvas
-                        energy={activeIsThinking && !activeIsSpeaking ? 0.28 : energy}
-                        isActive={activeIsSpeaking || voiceState.isListening || activeIsThinking}
-                        frequencyBands={voiceState.frequencyBands}
-                        lookTargetRef={lookTargetRef}
-                        tintHex={activeIsThinking && !activeIsSpeaking ? '#F59E0B' : null}
-                        dotProfile={uiConfig.brailleDotProfile}
-                        bloom={uiConfig.brailleBloom}
-                        horizonStyle="ribbon"
-                        speedScale={uiConfig.animationSpeed}
-                        reducedMotionOverride={uiConfig.reducedMotion}
-                      />
-                    </div>
-                  )}
                 </div>
               )
             )}
@@ -2551,31 +2731,12 @@ export function VoiceWorkspacePane({
                   </div>
                 </div>
 
-                {uiConfig.horizonVisible && (
-                  <div
-                    aria-hidden="true"
-                    className="lg:hidden w-full px-3 h-[18px] overflow-hidden shrink-0"
-                    style={{
-                      opacity:
-                        activeIsSpeaking || voiceState.isListening || activeIsThinking
-                          ? Math.max(0.76, uiConfig.horizonOpacity)
-                          : Math.min(0.68, Math.max(0.50, uiConfig.horizonOpacity * 0.85)),
-                    }}
-                  >
-                    <BrailleHorizonCanvas
-                      energy={activeIsThinking && !activeIsSpeaking ? 0.28 : energy}
-                      isActive={activeIsSpeaking || voiceState.isListening || activeIsThinking}
-                      frequencyBands={voiceState.frequencyBands}
-                      lookTargetRef={lookTargetRef}
-                      tintHex={activeIsThinking && !activeIsSpeaking ? '#F59E0B' : null}
-                      dotProfile={uiConfig.brailleDotProfile}
-                      bloom={uiConfig.brailleBloom}
-                      horizonStyle="ribbon"
-                      speedScale={uiConfig.animationSpeed}
-                      reducedMotionOverride={uiConfig.reducedMotion}
-                    />
-                  </div>
-                )}
+                <div
+                  aria-hidden="true"
+                  className="lg:hidden w-full px-3.5 shrink-0"
+                >
+                  <div className="h-px w-full bg-white/[0.07]" />
+                </div>
 
                 {!isDesktopLg && threadTasksOpen && (
                   <div className="lg:hidden max-h-[42dvh] overflow-y-auto cyber-scroll px-3.5 py-2.5 pb-3 border-b border-white/[0.09] bg-[#111318]/94 shrink-0">
@@ -2600,129 +2761,56 @@ export function VoiceWorkspacePane({
                   </div>
                 )}
               </>
-            ) : (
-              uiConfig.horizonVisible && (
-                <div
-                  aria-hidden="true"
-                  className="lg:hidden w-full px-3 h-[18px] overflow-hidden shrink-0"
-                  style={{
-                    opacity:
-                      activeIsSpeaking || voiceState.isListening || activeIsThinking
-                        ? Math.max(0.55, uiConfig.horizonOpacity)
-                        : Math.min(0.40, uiConfig.horizonOpacity * 0.65),
-                  }}
-                >
-                  <BrailleHorizonCanvas
-                    energy={activeIsThinking && !activeIsSpeaking ? 0.26 : energy}
-                    isActive={activeIsSpeaking || voiceState.isListening || activeIsThinking}
-                    frequencyBands={voiceState.frequencyBands}
-                    lookTargetRef={lookTargetRef}
-                    tintHex={activeIsThinking && !activeIsSpeaking ? '#F59E0B' : null}
-                    dotProfile={uiConfig.brailleDotProfile}
-                    bloom={uiConfig.brailleBloom}
-                    horizonStyle="ribbon"
-                    speedScale={uiConfig.animationSpeed}
-                    reducedMotionOverride={uiConfig.reducedMotion}
-                  />
-                </div>
-              )
-            )}
+            ) : null}
 
-            {panelView === 'queue' ? (
-              <div key="view-queue" className="ui-view-enter flex-1 min-h-0 px-3 sm:px-8 py-3 sm:py-5 overflow-y-auto cyber-scroll">
-                <div className="max-w-[780px] mx-auto w-full pb-4">
-                  <HermesOperationsPanel
-                    channels={channels}
-                    activeChannel={activeChannel}
-                    onSelectChannel={onSelectChannel}
-                    approvals={approvals}
-                    onApproveCard={onApproveCard}
-                    onRejectCard={onRejectCard}
-                    onClarifyCard={onClarifyCard}
-                    brief={brief}
-                    onRunBriefCommand={(cmd, id) => {
-                      onRunBriefCommand(cmd, id);
-                      onChangePanelView('voice');
-                    }}
-                    gatewayStatus={gatewayStatus}
-                    onRefreshGateway={onRefreshGateway}
-                    skills={skills}
-                    showJevRecall={uiConfig.showJevRecall}
-                    onToggleJevRecall={onToggleJevRecall}
-                    toolsets={toolsets}
-                    cronJobs={cronJobs}
-                    transportMode={transportMode}
-                    onChangeTransportMode={onChangeTransportMode}
-                    onCreateJob={onCreateJob}
-                    onPauseJob={onPauseJob}
-                    onResumeJob={onResumeJob}
-                    onRunJob={onRunJob}
-                    onDeleteJob={onDeleteJob}
-                    profiles={profiles}
-                    selectedProfileId={draftProfile}
-                    onSelectDefaultProfile={onChangeDraftProfile}
-                    onSaveProfile={onSaveProfile}
-                    onDeleteProfile={onDeleteProfile}
-                    sessionCountByProfile={sessionCountByProfile}
+            <div className="relative flex-1 min-h-0 flex flex-col">
+              {hermesInspectorOpen && (
+                <>
+                  <div
+                    aria-hidden="true"
+                    onClick={() => setHermesInspectorOpen(false)}
+                    className="absolute inset-0 z-20 bg-black/38 backdrop-blur-[2px]"
                   />
-                </div>
-              </div>
-            ) : panelView === 'cli' ? (
-              <div key="view-cli" className="ui-view-enter flex-1 min-h-0 px-3 sm:px-8 py-3 sm:py-5 overflow-hidden">
-                <CommandTerminal
-                  activeChannel={activeChannel}
-                  activeSessionId={activeHermesSessionId}
-                  entries={entries}
-                  isThinking={activeIsThinking}
-                  onSubmitInput={(val) => onSubmitInput(val, 'cli')}
-                />
-              </div>
-            ) : (
-              <div className="relative flex-1 min-h-0 flex flex-col">
-                {hermesInspectorOpen && (
-                  <>
-                    <div
-                      aria-hidden="true"
-                      onClick={() => setHermesInspectorOpen(false)}
-                      className="absolute inset-0 z-20 bg-black/38 backdrop-blur-[2px]"
-                    />
-                    <div className="absolute inset-x-0 top-2 px-3.5 sm:px-8 z-30 pointer-events-none">
-                      <div className="pointer-events-auto">
-                        <InlineHermesPopover
-                          open={hermesInspectorOpen}
-                          onClose={() => setHermesInspectorOpen(false)}
-                          activeChannel={activeChannel}
-                          activeSessionId={activeHermesSessionId}
-                          activeProfile={activeProfile}
-                          isHomeDraft={false}
-                          gatewayStatus={gatewayStatus}
-                          skills={skills}
-                          toolsets={toolsets}
-                          cronJobs={cronJobs}
-                          approvals={approvals}
-                          profiles={profiles}
-                          transportMode={transportMode}
-                          onRefreshGateway={onRefreshGateway}
-                          onChangeTransportMode={onChangeTransportMode}
-                          onSelectProfile={(pid) => {
-                            if (activeChannel) {
-                              onChangeSessionProfile?.(activeChannel, pid);
-                            }
-                          }}
-                          onApproveCard={onApproveCard}
-                          onRejectCard={onRejectCard}
-                          onPauseJob={onPauseJob}
-                          onResumeJob={onResumeJob}
-                          onRunJob={onRunJob}
-                          onOpenOperations={() => onChangePanelView('queue')}
-                          onRunPromptOrCommand={(text) =>
-                            onSubmitInput(text, text.startsWith('/') ? 'cli' : 'voice')
+                  <div className="absolute inset-x-0 top-2 px-3.5 sm:px-8 z-30 pointer-events-none">
+                    <div className="pointer-events-auto">
+                      <InlineHermesPopover
+                        open={hermesInspectorOpen}
+                        onClose={() => setHermesInspectorOpen(false)}
+                        activeChannel={activeChannel}
+                        activeSessionId={activeHermesSessionId}
+                        activeProfile={activeProfile}
+                        isHomeDraft={false}
+                        gatewayStatus={gatewayStatus}
+                        skills={skills}
+                        toolsets={toolsets}
+                        cronJobs={cronJobs}
+                        approvals={approvals}
+                        profiles={profiles}
+                        transportMode={transportMode}
+                        onRefreshGateway={onRefreshGateway}
+                        onChangeTransportMode={onChangeTransportMode}
+                        onSelectProfile={(pid) => {
+                          if (activeChannel) {
+                            onChangeSessionProfile?.(activeChannel, pid);
                           }
-                        />
-                      </div>
+                        }}
+                        onApproveCard={onApproveCard}
+                        onRejectCard={onRejectCard}
+                        onPauseJob={onPauseJob}
+                        onResumeJob={onResumeJob}
+                        onRunJob={onRunJob}
+                        onOpenOperations={() => {
+                          setHermesInspectorOpen(false);
+                          onOpenStudio?.();
+                        }}
+                        onRunPromptOrCommand={(text) =>
+                          onSubmitInput(text, text.startsWith('/') ? 'cli' : 'voice')
+                        }
+                      />
                     </div>
-                  </>
-                )}
+                  </div>
+                </>
+              )}
 
                 {threadSearchOpen && (
                   <div
@@ -2889,37 +2977,13 @@ export function VoiceWorkspacePane({
                           ))}
                         </div>
 
-                        <div className="flex flex-wrap items-center justify-center gap-3 font-mono text-[11px] text-zinc-500">
-                          <button
-                            type="button"
-                            onClick={() => onSubmitInput('/skills', 'cli')}
-                            className="hover:text-zinc-200 transition-colors cursor-pointer"
-                          >
-                            /skills
-                          </button>
-                          <span aria-hidden="true">·</span>
-                          <button
-                            type="button"
-                            onClick={() => onSubmitInput('/toolsets', 'cli')}
-                            className="hover:text-zinc-200 transition-colors cursor-pointer"
-                          >
-                            /toolsets
-                          </button>
-                          <span aria-hidden="true">·</span>
-                          <button
-                            type="button"
-                            onClick={() => onSubmitInput('/gateway', 'cli')}
-                            className="hover:text-zinc-200 transition-colors cursor-pointer"
-                          >
-                            /gateway
-                          </button>
-                          <span aria-hidden="true">·</span>
+                        <div className="flex flex-wrap items-center justify-center gap-3 text-xs text-zinc-500">
                           <button
                             type="button"
                             onClick={() => setHermesInspectorOpen(true)}
-                            className="text-[var(--ui-accent-soft)] hover:text-white transition-colors cursor-pointer"
+                            className="text-zinc-400 hover:text-white underline underline-offset-4 decoration-white/20 transition-colors cursor-pointer"
                           >
-                            Runtime
+                            Hermes status &amp; tools
                           </button>
                         </div>
                       </div>
@@ -2953,6 +3017,7 @@ export function VoiceWorkspacePane({
                               items={block.items}
                               isLive={block.isLive}
                               hideLiveFooter={hasVisibleTaskBlock}
+                              defaultExpanded={uiConfig.activityTraceExpanded}
                             />
                           </div>
                         );
@@ -2976,6 +3041,7 @@ export function VoiceWorkspacePane({
                       const activeHighlightQuery = threadSearchOpen ? threadSearchQuery : '';
 
                       if (isUser) {
+                        const userImages = isCommandTurn ? [] : extractMessageImages(entry.text);
                         return (
                           <div
                             key={entry.id}
@@ -2999,9 +3065,14 @@ export function VoiceWorkspacePane({
                                   </span>
                                 </div>
                               ) : (
-                                <p className="whitespace-pre-wrap break-words">
-                                  {renderHighlightedText(entry.text, activeHighlightQuery)}
-                                </p>
+                                <>
+                                  <p className="whitespace-pre-wrap break-words">
+                                    {renderHighlightedText(entry.text, activeHighlightQuery)}
+                                  </p>
+                                  {userImages.length > 0 && (
+                                    <ThreadImageGallery images={userImages} compact />
+                                  )}
+                                </>
                               )}
                             </div>
 
@@ -3110,10 +3181,10 @@ export function VoiceWorkspacePane({
                               )}
                               <button
                                 type="button"
-                                onClick={() => onChangePanelView('queue')}
+                                onClick={() => setHermesInspectorOpen(true)}
                                 className="ui-tactile px-2.5 py-1 rounded-md border border-white/10 text-[11px] font-mono text-zinc-300 hover:text-white transition-colors cursor-pointer"
                               >
-                                Gateway &amp; Tools
+                                Hermes status
                               </button>
                             </div>
                           )}
@@ -3199,16 +3270,12 @@ export function VoiceWorkspacePane({
                           className="max-w-[66ch] rounded-xl bg-amber-500/[0.06] border border-amber-400/30 p-3 space-y-2.5"
                         >
                           <div className="flex items-start justify-between gap-2.5">
-                            <button
-                              type="button"
-                              onClick={() => onChangePanelView('queue')}
-                              className="flex items-center gap-2 min-w-0 text-left hover:text-[var(--ui-accent-soft)] transition-colors cursor-pointer"
-                            >
+                            <div className="flex items-center gap-2 min-w-0 text-left">
                               <RefreshCw className="w-3.5 h-3.5 text-amber-300 shrink-0" aria-hidden="true" />
                               <span className="text-xs sm:text-[13px] font-medium text-white truncate">
                                 {card.title}
                               </span>
-                            </button>
+                            </div>
                             <span className="font-mono text-[10px] text-amber-200/80 shrink-0">
                               {card.mcpTool || 'approval'}
                             </span>
@@ -3288,7 +3355,6 @@ export function VoiceWorkspacePane({
                   className="absolute bottom-3 right-4 sm:right-10 z-20"
                 />
               </div>
-            )}
 
             {isThreadSplitLayout && composerDock}
           </div>
@@ -3318,28 +3384,7 @@ export function VoiceWorkspacePane({
         </div>
       )}
 
-      {/* Fluid Full-Bottom Braille Wave Horizon inside the Main Window (Home Overview) */}
-      {isHomeOverview && uiConfig.horizonVisible && (
-        <div
-          data-testid="horizon-wave-container"
-          className="pointer-events-none absolute inset-x-0 bottom-0 h-[242px] sm:h-[272px] lg:h-[296px] z-0 overflow-hidden"
-          style={{ opacity: uiConfig.horizonOpacity }}
-        >
-          <BrailleHorizonCanvas
-            energy={energy}
-            isActive={activeIsSpeaking || voiceState.isListening}
-            frequencyBands={voiceState.frequencyBands}
-            lookTargetRef={lookTargetRef}
-            dotProfile={uiConfig.brailleDotProfile}
-            bloom={uiConfig.brailleBloom}
-            horizonStyle={uiConfig.horizonStyle}
-            speedScale={uiConfig.animationSpeed}
-            reducedMotionOverride={uiConfig.reducedMotion}
-          />
-        </div>
-      )}
-
-      {/* Floating Glass Composer Dock for Home, Queue, CLI, and non-split Mobile Thread */}
+      {/* Floating Glass Composer Dock for Home and non-split Mobile Thread */}
       {!isThreadSplitLayout && composerDock}
     </section>
   );

@@ -922,3 +922,87 @@ test('renderHalftonePortrait preserves rigid straight geometry without wavy hair
   );
 });
 
+test('velocity-capped lip-sync bounds 30fps mouth step jump <= 0.14 and lowers chin silhouette on Wide Open', () => {
+  const anim = createPortraitAnimator();
+  const dt = 1 / 30;
+  let maxStep = 0;
+  let prevOpen = 0;
+  for (let i = 0; i < 60; i++) {
+    const isWide = i >= 12 && i % 6 < 3;
+    const st = anim.step(
+      {
+        time: i * dt,
+        mood: 'speaking',
+        viseme: isWide ? 'wide' : 'closed',
+        eyeState: 'open',
+        energy: isWide ? 0.94 : 0.08,
+        isSpeaking: i >= 12,
+        isListening: false,
+      },
+      dt
+    );
+    if (i > 0) maxStep = Math.max(maxStep, Math.abs(st.mouthOpen - prevOpen));
+    prevOpen = st.mouthOpen;
+  }
+  assert.ok(maxStep <= 0.14, `Expected velocity-capped 30fps mouthOpen step <= 0.14, got ${maxStep}`);
+
+  // Synthetic face silhouette with distinct chin edge around ay=0.78
+  const size = 96;
+  const baseLum = new Float32Array(size * size);
+  const inkMask = new Float32Array(size * size);
+  for (let y = 18; y <= 75; y++) {
+    for (let x = 22; x <= 62; x++) {
+      const idx = y * size + x;
+      baseLum[idx] = y === 75 ? 0.08 : 0.72;
+      inkMask[idx] = y === 75 ? 0.92 : 0.04;
+    }
+  }
+  const field: PortraitSourceField = { width: size, height: size, baseLum, inkMask };
+  const baseMotion = createPortraitAnimator().step(
+    { time: 0.2, mood: 'neutral', viseme: 'closed', eyeState: 'open', energy: 0.05, isSpeaking: false, isListening: false },
+    0.016
+  );
+  const rigid = { ...baseMotion, headYaw: 0, headPitch: 0, headTilt: 0, headSwayX: 0, headNodY: 0, shoulderY: 0, blink: 0 };
+  const closedF = renderHalftonePortrait({
+    cols: 72,
+    rows: 36,
+    time: 0.2,
+    mood: 'neutral',
+    viseme: 'closed',
+    eyeState: 'open',
+    energy: 0.05,
+    isSpeaking: false,
+    isListening: false,
+    sourceField: field,
+    motion: { ...rigid, mouthOpen: 0, jawDrop: 0 },
+  });
+  const wideF = renderHalftonePortrait({
+    cols: 72,
+    rows: 36,
+    time: 0.2,
+    mood: 'speaking',
+    viseme: 'wide',
+    eyeState: 'open',
+    energy: 0.92,
+    isSpeaking: true,
+    isListening: false,
+    sourceField: field,
+    motion: { ...rigid, mouthOpen: 0.92, jawDrop: 0.92, mouthWidth: 0.98, teethTop: 0.72, tongueShow: 0.65 },
+  });
+
+  const lowestLitRow = (frame: ReturnType<typeof renderHalftonePortrait>) => {
+    let maxRow = 0;
+    for (let r = 0; r < frame.rows; r++) {
+      for (let c = Math.floor(frame.cols * 0.25); c <= Math.floor(frame.cols * 0.62); c++) {
+        if (frame.cells[r * frame.cols + c] > 18) maxRow = Math.max(maxRow, r);
+      }
+    }
+    return maxRow;
+  };
+  assert.ok(
+    lowestLitRow(wideF) >= lowestLitRow(closedF),
+    `Expected Wide Open jaw drop to extend chin >= closed (${lowestLitRow(wideF)} vs ${lowestLitRow(closedF)})`
+  );
+});
+
+

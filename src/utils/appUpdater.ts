@@ -14,6 +14,13 @@ import {
   type UpdateStepResult,
   type UserPreferencesSnapshot,
 } from './settingsSnapshot.ts';
+import {
+  isValidCustomProfileSlug,
+  isValidHttpUrl,
+  normalizeBaseUrl,
+  normalizeProfileId,
+  type HermesProfileDefinition,
+} from './profileRegistry.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -60,12 +67,83 @@ export interface PreferencesVaultStore {
   clearReceipt: () => void;
 }
 
-function writeJsonAtomic(filePath: string, payload: unknown): void {
+function writeJsonAtomic(filePath: string, payload: unknown, mode?: number): void {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
-  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), 'utf8');
-  fs.renameSync(tmpPath, filePath);
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
+  try {
+    fs.writeFileSync(
+      tmpPath,
+      JSON.stringify(payload, null, 2),
+      mode !== undefined ? { encoding: 'utf8', mode } : 'utf8'
+    );
+    fs.renameSync(tmpPath, filePath);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      // ignore cleanup failure
+    }
+    throw err;
+  }
+}
+
+export interface CustomProfilesStore {
+  filePath: string;
+  readProfiles: () => HermesProfileDefinition[];
+  writeProfiles: (profiles: readonly HermesProfileDefinition[]) => void;
+}
+
+export function createCustomProfilesStore(dataDir: string): CustomProfilesStore {
+  const filePath = path.join(dataDir, 'custom-profiles.json');
+
+  const readProfiles = (): HermesProfileDefinition[] => {
+    try {
+      if (!fs.existsSync(filePath)) return [];
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as unknown;
+      if (!Array.isArray(parsed)) return [];
+      const out: HermesProfileDefinition[] = [];
+      const seen = new Set<string>();
+      for (const item of parsed) {
+        if (!item || typeof item !== 'object') continue;
+        const rec = item as Record<string, unknown>;
+        const rawId = typeof rec.id === 'string' ? rec.id : '';
+        if (!isValidCustomProfileSlug(rawId)) continue;
+        const id = normalizeProfileId(rawId);
+        if (seen.has(id)) continue;
+        const mode = rec.mode === 'standalone' ? 'standalone' : 'multiplexed';
+        const baseUrl =
+          mode === 'standalone' && typeof rec.baseUrl === 'string' && isValidHttpUrl(rec.baseUrl)
+            ? normalizeBaseUrl(rec.baseUrl)
+            : undefined;
+        if (mode === 'standalone' && !baseUrl) continue;
+        seen.add(id);
+        out.push({
+          id,
+          label: typeof rec.label === 'string' && rec.label.trim() ? rec.label.trim() : id,
+          mode,
+          ...(baseUrl ? { baseUrl } : {}),
+          ...(typeof rec.apiKey === 'string' && rec.apiKey.trim()
+            ? { apiKey: rec.apiKey.trim() }
+            : {}),
+          source: 'custom',
+          ...(typeof rec.description === 'string' && rec.description.trim()
+            ? { description: rec.description.trim() }
+            : {}),
+        });
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  };
+
+  const writeProfiles = (profiles: readonly HermesProfileDefinition[]): void => {
+    fs.mkdirSync(dataDir, { recursive: true });
+    writeJsonAtomic(filePath, profiles, 0o600);
+  };
+
+  return { filePath, readProfiles, writeProfiles };
 }
 
 export function resolveVoxcellDataDir(
@@ -378,9 +456,11 @@ export async function fetchUpstreamReleaseInfo(
         html_url?: string;
         target_commitish?: string;
       };
+      const rawCommitish = rel.target_commitish?.trim() || '';
+      const commitSha = /^[0-9a-f]{7,40}$/i.test(rawCommitish) ? rawCommitish.slice(0, 7) : null;
       return {
         latestVersion: rel.tag_name ? rel.tag_name.replace(/^v/i, '') : null,
-        latestCommit: rel.target_commitish ? rel.target_commitish.slice(0, 7) : null,
+        latestCommit: commitSha,
         releaseTitle: rel.name || rel.tag_name || undefined,
         releaseNotes: rel.body ? rel.body.slice(0, 500) : undefined,
         releaseUrl: rel.html_url || undefined,
@@ -477,6 +557,121 @@ export function buildAppUpdateStatus(opts: {
   };
 }
 
+export type GitPullTarget =
+  | { mode: 'tracked'; ref: string }
+  | {
+      mode: 'explicit';
+      remote: string;
+      branch: string;
+      ref: string;
+      shouldSetUpstream: boolean;
+    }
+  | {
+      mode: 'detached';
+      remote: string;
+      branch: string;
+      ref: string;
+    };
+
+/**
+ * Resolves the safest fast-forward pull target when the current branch may not
+ * have an upstream tracking branch configured (e.g., local branches like
+ * `rune-desktop` checked out without `-u`).
+ */
+export function selectGitPullTarget(params: {
+  currentBranch: string | null;
+  upstreamRef: string | null;
+  remotes: readonly string[];
+  remoteBranches: Readonly<Record<string, readonly string[]>>;
+  remoteHeadBranch?: Readonly<Record<string, string | null | undefined>>;
+}): GitPullTarget | null {
+  const upstream = params.upstreamRef?.trim() || null;
+  if (upstream) {
+    return { mode: 'tracked', ref: upstream };
+  }
+
+  const remotes = params.remotes.map((r) => r.trim()).filter(Boolean);
+  if (remotes.length === 0) return null;
+
+  const remote = remotes.includes('origin') ? 'origin' : remotes[0];
+  const branches = (params.remoteBranches[remote] ?? [])
+    .map((b) => b.trim())
+    .filter((b) => Boolean(b) && b !== 'HEAD');
+
+  const current = params.currentBranch?.trim() || null;
+  const isDetached = !current || current === 'HEAD';
+  const defaultHead = params.remoteHeadBranch?.[remote]?.trim() || null;
+
+  const pickBranch = (): { branch: string; matchesCurrent: boolean } | null => {
+    if (!isDetached && current && branches.includes(current)) {
+      return { branch: current, matchesCurrent: true };
+    }
+    if (defaultHead && branches.includes(defaultHead)) {
+      return { branch: defaultHead, matchesCurrent: false };
+    }
+    if (branches.includes('main')) {
+      return { branch: 'main', matchesCurrent: false };
+    }
+    if (branches.includes('master')) {
+      return { branch: 'master', matchesCurrent: false };
+    }
+    if (branches.length > 0) {
+      return { branch: branches[0], matchesCurrent: false };
+    }
+    return null;
+  };
+
+  const picked = pickBranch();
+  if (!picked) return null;
+
+  if (isDetached) {
+    return {
+      mode: 'detached',
+      remote,
+      branch: picked.branch,
+      ref: `${remote}/${picked.branch}`,
+    };
+  }
+
+  return {
+    mode: 'explicit',
+    remote,
+    branch: picked.branch,
+    ref: `${remote}/${picked.branch}`,
+    shouldSetUpstream: picked.matchesCurrent,
+  };
+}
+
+async function listRemoteBranches(
+  appRoot: string,
+  remote: string
+): Promise<{ branches: string[]; headBranch: string | null }> {
+  const prefix = `${remote}/`;
+  const refsRaw = await runGit(appRoot, [
+    'for-each-ref',
+    '--format=%(refname:short)',
+    `refs/remotes/${remote}`,
+  ]).catch(() => '');
+
+  const branches = refsRaw
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith(prefix))
+    .map((line) => line.slice(prefix.length))
+    .filter((b) => Boolean(b) && b !== 'HEAD');
+
+  const headRaw = await runGit(appRoot, [
+    'symbolic-ref',
+    '--short',
+    `refs/remotes/${remote}/HEAD`,
+  ]).catch(() => '');
+
+  const headBranch =
+    headRaw && headRaw.startsWith(prefix) ? headRaw.slice(prefix.length).trim() || null : null;
+
+  return { branches, headBranch };
+}
+
 export async function applyGitPullUpdate(appRoot: string): Promise<{
   ok: boolean;
   steps: UpdateStepResult[];
@@ -486,9 +681,26 @@ export async function applyGitPullUpdate(appRoot: string): Promise<{
 }> {
   const steps: UpdateStepResult[] = [];
   const beforeCommit = await runGit(appRoot, ['rev-parse', '--short', 'HEAD']).catch(() => '');
+  const currentBranch = await runGit(appRoot, ['rev-parse', '--abbrev-ref', 'HEAD']).catch(() => '');
+  const upstreamRef = await runGit(appRoot, [
+    'rev-parse',
+    '--abbrev-ref',
+    '--symbolic-full-name',
+    '@{u}',
+  ]).catch(() => '');
+
+  const remotesRaw = await runGit(appRoot, ['remote']).catch(() => '');
+  const remotes = remotesRaw
+    .split('\n')
+    .map((r) => r.trim())
+    .filter(Boolean);
+  const preferredRemote = remotes.includes('origin') ? 'origin' : remotes[0] || '';
 
   try {
-    await runGit(appRoot, ['fetch', '--tags', '--prune'], 30_000);
+    const fetchArgs = preferredRemote
+      ? ['fetch', '--tags', '--prune', preferredRemote]
+      : ['fetch', '--tags', '--prune'];
+    await runGit(appRoot, fetchArgs, 30_000);
     steps.push({ id: 'git-fetch', label: 'Fetched upstream repository', status: 'ok' });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -502,13 +714,67 @@ export async function applyGitPullUpdate(appRoot: string): Promise<{
     };
   }
 
+  const remoteBranches: Record<string, string[]> = {};
+  const remoteHeadBranch: Record<string, string | null> = {};
+  if (!upstreamRef && preferredRemote) {
+    const inspected = await listRemoteBranches(appRoot, preferredRemote);
+    remoteBranches[preferredRemote] = inspected.branches;
+    remoteHeadBranch[preferredRemote] = inspected.headBranch;
+  }
+
+  const target = selectGitPullTarget({
+    currentBranch: currentBranch || null,
+    upstreamRef: upstreamRef || null,
+    remotes,
+    remoteBranches,
+    remoteHeadBranch,
+  });
+
+  if (!target) {
+    const detail =
+      remotes.length === 0
+        ? 'No git remote configured in this repository.'
+        : `No remote branches found on "${preferredRemote}" for branch "${currentBranch || 'HEAD'}".`;
+    steps.push({
+      id: 'git-pull',
+      label: 'Resolve upstream tracking branch',
+      status: 'failed',
+      detail,
+    });
+    return {
+      ok: false,
+      steps,
+      newVersion: readPackageVersion(appRoot),
+      newCommit: beforeCommit || null,
+      error: `Repository fast-forward blocked: ${detail}`,
+    };
+  }
+
   try {
-    const pullOut = await runGit(appRoot, ['pull', '--ff-only'], 45_000);
+    let pullOut = '';
+    if (target.mode === 'tracked') {
+      pullOut = await runGit(appRoot, ['pull', '--ff-only'], 45_000);
+    } else if (target.mode === 'detached') {
+      pullOut = await runGit(appRoot, ['merge', '--ff-only', target.ref], 45_000);
+    } else {
+      if (target.shouldSetUpstream && currentBranch && currentBranch !== 'HEAD') {
+        await runGit(appRoot, [
+          'branch',
+          `--set-upstream-to=${target.ref}`,
+          currentBranch,
+        ]).catch(() => {
+          // Non-fatal if branch config is read-only; explicit pull still succeeds
+        });
+      }
+      pullOut = await runGit(appRoot, ['pull', '--ff-only', target.remote, target.branch], 45_000);
+    }
+
+    const firstLine = pullOut.split('\n')[0]?.trim() || 'Up to date';
     steps.push({
       id: 'git-pull',
       label: 'Updated source code (fast-forward)',
       status: 'ok',
-      detail: pullOut.split('\n')[0] || 'Up to date',
+      detail: target.mode === 'tracked' ? firstLine : `${firstLine} (${target.ref})`,
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -526,15 +792,26 @@ export async function applyGitPullUpdate(appRoot: string): Promise<{
   if (afterCommit && beforeCommit && afterCommit !== beforeCommit) {
     try {
       const changedFiles = await runGit(appRoot, ['diff', '--name-only', beforeCommit, afterCommit]);
+      const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+      const bunBin = process.platform === 'win32' ? 'bun.exe' : 'bun';
+      const hasBunBinary = async (): Promise<boolean> => {
+        try {
+          await execFileAsync(bunBin, ['--version'], { cwd: appRoot, timeout: 5_000 });
+          return true;
+        } catch {
+          return false;
+        }
+      };
+
       if (/(^|\n)(package\.json|bun\.lock|package-lock\.json)(\n|$)/.test(changedFiles)) {
-        const useBun = fs.existsSync(path.join(appRoot, 'bun.lock'));
-        await execFileAsync(useBun ? 'bun' : 'npm', ['install'], {
+        const useBun = fs.existsSync(path.join(appRoot, 'bun.lock')) && (await hasBunBinary());
+        await execFileAsync(useBun ? bunBin : npmBin, ['install'], {
           cwd: appRoot,
           timeout: 120_000,
         });
         steps.push({ id: 'deps', label: 'Synced updated dependencies', status: 'ok' });
       }
-      await execFileAsync('npm', ['run', 'build'], {
+      await execFileAsync(npmBin, ['run', 'build'], {
         cwd: appRoot,
         timeout: 120_000,
       });

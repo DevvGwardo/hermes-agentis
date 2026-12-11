@@ -32,13 +32,9 @@ test('computeCanvasPopoverAlignment prevents edge clipping for left and right do
   assert.equal(computeCanvasPopoverAlignment(Number.NaN), 'center');
 });
 
-test('resolveStageHeaderSize adapts Queue/CLI/Thread chrome to viewport height', () => {
+test('resolveStageHeaderSize adapts Home, Canvas, and Thread chrome to viewport height', () => {
   assert.equal(resolveStageHeaderSize({ panelView: 'home', viewportHeightPx: 700 }), 'full');
   assert.equal(resolveStageHeaderSize({ panelView: 'canvas', viewportHeightPx: 900 }), 'strip');
-  assert.equal(resolveStageHeaderSize({ panelView: 'queue', viewportHeightPx: 768 }), 'strip');
-  assert.equal(resolveStageHeaderSize({ panelView: 'queue', viewportHeightPx: 900 }), 'compact');
-  assert.equal(resolveStageHeaderSize({ panelView: 'cli', viewportHeightPx: 768 }), 'strip');
-  assert.equal(resolveStageHeaderSize({ panelView: 'cli', viewportHeightPx: 900 }), 'compact');
   assert.equal(resolveStageHeaderSize({ panelView: 'voice', viewportHeightPx: 768 }), 'compact');
   assert.equal(resolveStageHeaderSize({ panelView: 'voice', viewportHeightPx: 640 }), 'strip');
 });

@@ -484,3 +484,25 @@ test('createBrailleShapeAnimator smoothly fades speakHalo and thinkHalo envelope
   assert.ok((s1.speakHalo ?? 0) > 0.05 && (s1.speakHalo ?? 0) < 0.65, `Expected smooth speakHalo onset, got ${s1.speakHalo}`);
   assert.ok((s1.thinkHalo ?? 0) > 0.05 && (s1.thinkHalo ?? 0) < 0.65, `Expected smooth thinkHalo onset, got ${s1.thinkHalo}`);
 });
+
+test('all 9 Braille shapes render without top/left/right border clipping and produce consistent subLum buffers', () => {
+  for (const meta of BRAILLE_SHAPE_CATALOG) {
+    const f = renderBrailleShape({
+      shape: meta.kind,
+      cols: 34,
+      rows: 17,
+      time: 0.4,
+      mood: 'happy',
+      eyeState: meta.defaultEyeStyle,
+      viseme: 'closed',
+      energy: 0.1,
+    });
+    assert.equal(f.lines[0].trim().length, 0, `${meta.kind} top row should remain unclipped`);
+    for (let r = 0; r < f.rows; r++) {
+      assert.equal(f.lines[r][0], ' ', `${meta.kind} left border row ${r} should remain unclipped`);
+      assert.equal(f.lines[r][f.cols - 1], ' ', `${meta.kind} right border row ${r} should remain unclipped`);
+    }
+    assert.ok(f.subLum && f.subLum.length === f.cols * 2 * f.rows * 4, `${meta.kind} should populate subLum`);
+  }
+});
+

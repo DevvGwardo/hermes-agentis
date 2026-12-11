@@ -65,6 +65,9 @@ export type CliExecutionResult =
       setShader?: 'solid' | 'wire' | 'depth' | 'holo' | 'norm';
       setDitherStyle?: 'braille';
       uiPatch?: UiCustomizationPatch;
+      handoffFocus?: string;
+      resetSession?: boolean;
+      steerInstruction?: string;
     }
   | {
       type: 'chat';
@@ -74,6 +77,9 @@ export type CliExecutionResult =
 export const AVAILABLE_COMMANDS = [
   '/help',
   '/new',
+  '/handoff',
+  '/reset',
+  '/steer',
   '/profiles',
   '/profile',
   '/brief',
@@ -81,6 +87,7 @@ export const AVAILABLE_COMMANDS = [
   '/skills',
   '/recall',
   '/context',
+  '/activity',
   '/toolsets',
   '/memory',
   '/cron',
@@ -182,6 +189,48 @@ export function executeCliInput(rawInput: string, ctx: CliContext): CliExecution
           '  /status                Report gateway link, transport, and active tasks',
           '  /clear                 Clear terminal feed',
         ].join('\n'),
+      };
+    }
+
+    case '/handoff': {
+      const focus = args.join(' ').trim();
+      return {
+        type: 'handled',
+        output: focus
+          ? `Compacting #${ctx.activeChannel} into a lean handoff brief and rotating to a fresh Hermes context (focus: ${focus})...`
+          : `Compacting #${ctx.activeChannel} into a lean handoff brief and rotating to a fresh Hermes context...`,
+        mood: 'focused',
+        spokenText: '',
+        handoffFocus: focus,
+      };
+    }
+
+    case '/reset': {
+      return {
+        type: 'handled',
+        output: `Rotating #${ctx.activeChannel} to a fresh Hermes Agent session (context window cleared).`,
+        mood: 'neutral',
+        spokenText: '',
+        resetSession: true,
+      };
+    }
+
+    case '/steer': {
+      const instruction = args.join(' ').trim();
+      if (!instruction) {
+        return {
+          type: 'handled',
+          output: 'Usage: /steer <instruction> — nudges the active Hermes run mid-flight.',
+          mood: 'focused',
+          spokenText: '',
+        };
+      }
+      return {
+        type: 'handled',
+        output: `Steering active run on #${ctx.activeChannel}: ${instruction}`,
+        mood: 'focused',
+        spokenText: '',
+        steerInstruction: instruction,
       };
     }
 
@@ -352,6 +401,40 @@ export function executeCliInput(rawInput: string, ctx: CliContext): CliExecution
           ? `HERMES AGENT // MODEL CONTEXT WINDOW\n  Active model: ${model}\n  Context meter enabled in workspace top bar.`
           : 'HERMES AGENT // MODEL CONTEXT WINDOW\n  Context meter hidden from top bar.',
         uiPatch: { showContextMeter: nextShow },
+      };
+    }
+
+    case '/activity': {
+      const arg = argStr.toLowerCase();
+      if (arg === 'collapse' || arg === 'compact') {
+        return {
+          type: 'handled',
+          mood: 'focused',
+          spokenText: 'Activity and tool calls will start collapsed.',
+          output: 'HERMES AGENT // ACTIVITY & TOOL CALLS\n  Inline activity enabled (collapsed by default).',
+          uiPatch: { showThinking: true, activityTraceExpanded: false },
+        };
+      }
+      if (arg === 'expand' || arg === 'open') {
+        return {
+          type: 'handled',
+          mood: 'focused',
+          spokenText: 'Activity and tool calls will start expanded.',
+          output: 'HERMES AGENT // ACTIVITY & TOOL CALLS\n  Inline activity enabled (expanded by default).',
+          uiPatch: { showThinking: true, activityTraceExpanded: true },
+        };
+      }
+      const nextShow = arg === 'off' || arg === 'hide' || arg === 'close' ? false : true;
+      return {
+        type: 'handled',
+        mood: 'focused',
+        spokenText: nextShow
+          ? 'Activity and tool calls enabled in chat.'
+          : 'Activity and tool calls hidden in chat.',
+        output: nextShow
+          ? 'HERMES AGENT // ACTIVITY & TOOL CALLS\n  Inline activity and tool calls shown in chat.'
+          : 'HERMES AGENT // ACTIVITY & TOOL CALLS\n  Inline activity and tool calls hidden.',
+        uiPatch: { showThinking: nextShow },
       };
     }
 

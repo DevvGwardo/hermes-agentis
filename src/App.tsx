@@ -46,6 +46,7 @@ import {
 } from './utils/canvasSessions';
 import { classifyGatewaySessionOrigin } from './utils/hermesProtocol';
 import { executeCliInput } from './utils/cliEngine';
+import { buildCompactHandoffBrief } from './utils/metaHarness';
 import {
   deriveSessionFromPrompt,
   pickNextShapeAndTint,
@@ -496,6 +497,7 @@ export default function App() {
     reopenTask: hermesReopenTask,
     cancelTask: hermesCancelTask,
     steerTask: hermesSteerTask,
+    clearCompletedTasks: hermesClearCompletedTasks,
   } = hermes;
 
   useEffect(() => {
@@ -1184,6 +1186,76 @@ export default function App() {
       });
 
       if (result.type === 'handled') {
+        if (result.handoffFocus !== undefined) {
+          const laneSession = stateRef.current.canvasSessions.find((item) => item.channelId === ch);
+          const laneEntries = stateRef.current.entries.filter((e) => e.channelId === ch);
+          const laneTasks = stateRef.current.tasks.filter((t) => t.channelId === ch);
+          const brief = buildCompactHandoffBrief({
+            channelName: laneSession?.name ?? ch,
+            topic: laneSession?.topic,
+            entries: laneEntries,
+            tasks: laneTasks,
+            focus: result.handoffFocus,
+          });
+          if (hermesConnected) {
+            await resetHermesSession(ch).catch(() => {});
+          }
+          setEntries((prev) => prev.filter((e) => e.channelId !== ch));
+          appendEntry({
+            channelId: ch,
+            role: 'system',
+            source: 'cli',
+            text: `Rotated #${ch} to a clean Hermes context window (~${brief.estimatedTokens} tokens handoff from ${brief.includedTurns} prior turns).`,
+          });
+          await sendDirectChannelPrompt(ch, brief.prompt, source, undefined, true);
+          return;
+        }
+        if (result.resetSession) {
+          if (hermesConnected) {
+            await resetHermesSession(ch).catch(() => {});
+          }
+          setEntries((prev) => prev.filter((e) => e.channelId !== ch));
+          appendEntry({
+            channelId: ch,
+            role: 'system',
+            source: 'cli',
+            text: result.output,
+          });
+          setMood('neutral');
+          return;
+        }
+        if (result.steerInstruction) {
+          const activeTask = [...stateRef.current.tasks]
+            .reverse()
+            .find((t) => t.channelId === ch && (t.status === 'running' || t.status === 'paused'));
+          if (activeTask && hermesConnected) {
+            void hermesSteerTask(activeTask.id, result.steerInstruction)
+              .then(() => {
+                appendEntry({
+                  channelId: ch,
+                  role: 'system',
+                  source: 'cli',
+                  text: `Steered active run (${activeTask.title}): ${result.steerInstruction}`,
+                });
+              })
+              .catch((err: unknown) => {
+                appendEntry({
+                  channelId: ch,
+                  role: 'system',
+                  source: 'cli',
+                  text: `Steer failed: ${err instanceof Error ? err.message : String(err)}`,
+                });
+              });
+          } else {
+            appendEntry({
+              channelId: ch,
+              role: 'system',
+              source: 'cli',
+              text: 'No active Hermes run on this lane to steer. Send a normal prompt to start a turn.',
+            });
+          }
+          return;
+        }
         if (result.startNewSession) {
           if (result.newSessionPrompt) {
             await startHomeSessionAndSend(result.newSessionPrompt, source);
@@ -1317,7 +1389,7 @@ export default function App() {
   };
 
   useEffect(() => {
-    document.title = 'Hermes Agent // Cyber Comms';
+    document.title = 'Hermes Agent — Braille Voice & Companion Studio';
   }, []);
 
   const buildLivePreferencesSnapshot = useCallback(
@@ -1737,14 +1809,10 @@ export default function App() {
       setDismissedTaskIds((prev) => new Set([...prev, ...toRemove]));
       setTasks((prev) => prev.filter((t) => !idSet.has(t.id)));
       if (hermesConnected) {
-        void fetch('/api/hermes/tasks/clear', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ channelId }),
-        }).catch(() => {});
+        void hermesClearCompletedTasks(channelId).catch(() => {});
       }
     },
-    [hermesConnected]
+    [hermesClearCompletedTasks, hermesConnected]
   );
 
   const handleSteerTask = useCallback(
@@ -1794,7 +1862,7 @@ export default function App() {
       setHomeSessionDraft(false);
       setActiveChannel(id);
       if (opts?.openThread) {
-        setPanelView((prev) => (prev === 'cli' ? 'cli' : 'voice'));
+        setPanelView('voice');
         setThreadVisitNonce((n) => n + 1);
       }
       if (hermesConnected) {
@@ -1895,7 +1963,7 @@ export default function App() {
         hermesSessionId,
         profile: targetProfile,
         agentPersona: payload.persona,
-        name: slug,
+        name: payload.name.trim() || slug,
         topic: payload.topic,
         shape: payload.shape,
         tint: payload.tint,
@@ -2337,7 +2405,8 @@ export default function App() {
                 setSelectedItemId(card.id);
                 setHomeSessionDraft(false);
                 setActiveChannel(card.channelId);
-                setPanelView('queue');
+                setPanelView('voice');
+                setThreadVisitNonce((n) => n + 1);
                 setMobileSidebarOpen(false);
               }}
               onSelectBrief={(item) => {
@@ -2350,7 +2419,7 @@ export default function App() {
               }}
               onNewTask={handleNewTask}
               onOpenQueue={() => {
-                setPanelView((prev) => (prev === 'queue' ? 'home' : 'queue'));
+                handleChangePanelView('home');
                 setMobileSidebarOpen(false);
               }}
               onOpenCanvas={() => handleChangePanelView('canvas')}

@@ -17,7 +17,7 @@ export const WORKSPACE_NAV_ITEMS: readonly WorkspaceNavDescriptor[] = [
     id: 'home',
     label: 'Home',
     shortLabel: 'Home',
-    description: 'Ambient voice stage & quick prompt starters',
+    description: 'Talk or type with Hermes on the ambient Braille stage',
     shortcut: 'Alt+1',
     shortcutDigit: '1',
     keywords: ['home', 'start', 'voice', 'character', 'new', 'overview'],
@@ -26,37 +26,19 @@ export const WORKSPACE_NAV_ITEMS: readonly WorkspaceNavDescriptor[] = [
     id: 'canvas',
     label: 'Canvas',
     shortLabel: 'Canvas',
-    description: 'Spatial map of parallel Hermes Dots & pinned notes',
+    description: 'Braille Companion Studio for launching & switching agents',
     shortcut: 'Alt+2',
     shortcutDigit: '2',
-    keywords: ['canvas', 'dots', 'map', 'spatial', 'parallel', 'sessions'],
+    keywords: ['canvas', 'studio', 'companions', 'agents', 'gallery', 'sessions'],
   },
   {
     id: 'voice',
     label: 'Thread',
     shortLabel: 'Thread',
-    description: 'Focused conversation transcript, search & run tasks',
+    description: 'Focused conversation history, search & live tasks',
     shortcut: 'Alt+3',
     shortcutDigit: '3',
     keywords: ['thread', 'chat', 'messages', 'transcript', 'conversation', 'tasks'],
-  },
-  {
-    id: 'queue',
-    label: 'Queue',
-    shortLabel: 'Queue',
-    description: 'Gateway health, run approvals, profiles & scheduled jobs',
-    shortcut: 'Alt+4',
-    shortcutDigit: '4',
-    keywords: ['queue', 'ops', 'operations', 'approvals', 'gateway', 'jobs', 'cron', 'skills', 'tools'],
-  },
-  {
-    id: 'cli',
-    label: 'CLI',
-    shortLabel: 'CLI',
-    description: 'Direct slash command console & diagnostic output stream',
-    shortcut: 'Alt+5',
-    shortcutDigit: '5',
-    keywords: ['cli', 'terminal', 'console', 'slash', 'commands', 'shell'],
   },
 ] as const;
 
@@ -102,10 +84,10 @@ export function buildQuickJumpItems(input: BuildQuickJumpInput): QuickJumpItem[]
 
   for (const nav of WORKSPACE_NAV_ITEMS) {
     let badge: string | undefined;
-    if (nav.id === 'queue' && input.pendingApprovalCount > 0) {
-      badge = `${input.pendingApprovalCount} pending`;
-    } else if (nav.id === 'voice' && input.activeRunningTaskCount > 0) {
+    if (nav.id === 'voice' && input.activeRunningTaskCount > 0) {
       badge = `${input.activeRunningTaskCount} live`;
+    } else if (nav.id === 'canvas' && input.sessions.length > 0) {
+      badge = `${input.sessions.length} active`;
     }
 
     items.push({

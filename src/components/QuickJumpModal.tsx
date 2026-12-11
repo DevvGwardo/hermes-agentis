@@ -3,14 +3,12 @@ import {
   CornerDownLeft,
   Home,
   LayoutGrid,
-  ListChecks,
   MessageSquare,
   PanelLeft,
   Plus,
   RefreshCw,
   Search,
   Settings,
-  Terminal,
   Volume2,
   VolumeX,
   X,
@@ -48,10 +46,6 @@ function renderItemIcon(item: QuickJumpItem, isMuted: boolean) {
         return <LayoutGrid className="w-3.5 h-3.5 text-[var(--ui-accent-soft)] shrink-0" />;
       case 'voice':
         return <MessageSquare className="w-3.5 h-3.5 text-[var(--ui-accent-soft)] shrink-0" />;
-      case 'queue':
-        return <ListChecks className="w-3.5 h-3.5 text-[var(--ui-accent-soft)] shrink-0" />;
-      case 'cli':
-        return <Terminal className="w-3.5 h-3.5 text-[var(--ui-accent-soft)] shrink-0" />;
     }
   }
   if (item.action.type === 'session') {
@@ -195,7 +189,7 @@ export function QuickJumpModal({
           <div className="py-10 px-4 text-center space-y-1">
             <p className="text-xs font-medium text-zinc-200">No matching destinations</p>
             <p className="text-[11px] text-zinc-500">
-              Try &ldquo;canvas&rdquo;, &ldquo;cli&rdquo;, &ldquo;settings&rdquo;, or a session name.
+              Try &ldquo;canvas&rdquo;, &ldquo;thread&rdquo;, &ldquo;settings&rdquo;, or a companion name.
             </p>
           </div>
         ) : (
@@ -268,7 +262,7 @@ export function QuickJumpModal({
       {/* Concise Keyboard Guide Footer */}
       <div className="px-4 py-2 border-t border-white/[0.08] bg-black/20 flex items-center justify-between gap-2 font-mono text-[10.5px] text-zinc-400 shrink-0">
         <span>↑↓ navigate · Enter open</span>
-        <span className="hidden sm:inline">Alt+1–5 switch views · ⌘B sidebar</span>
+        <span className="hidden sm:inline">Alt+1–3 switch views · ⌘B sidebar</span>
       </div>
     </ModalShell>
   );

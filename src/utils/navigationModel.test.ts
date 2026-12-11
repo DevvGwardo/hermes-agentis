@@ -52,15 +52,15 @@ const SAMPLE_SESSIONS: CanvasSession[] = [
   },
 ];
 
-test('WORKSPACE_NAV_ITEMS covers all five views with unique Alt+1..5 shortcuts', () => {
-  assert.equal(WORKSPACE_NAV_ITEMS.length, 5);
+test('WORKSPACE_NAV_ITEMS covers the three core views with unique Alt+1..3 shortcuts', () => {
+  assert.equal(WORKSPACE_NAV_ITEMS.length, 3);
   assert.deepEqual(
     WORKSPACE_NAV_ITEMS.map((v) => v.id),
-    ['home', 'canvas', 'voice', 'queue', 'cli']
+    ['home', 'canvas', 'voice']
   );
   assert.deepEqual(
     WORKSPACE_NAV_ITEMS.map((v) => v.shortcutDigit),
-    ['1', '2', '3', '4', '5']
+    ['1', '2', '3']
   );
 });
 
@@ -77,8 +77,8 @@ test('buildQuickJumpItems includes views, sessions, dynamic badges, and contextu
     thinkingByChannel: { 'release-prep': true },
   });
 
-  const queueItem = items.find((i) => i.id === 'view:queue');
-  assert.equal(queueItem?.badge, '2 pending');
+  const canvasItem = items.find((i) => i.id === 'view:canvas');
+  assert.equal(canvasItem?.badge, '2 active');
 
   const threadItem = items.find((i) => i.id === 'view:voice');
   assert.equal(threadItem?.badge, '1 live');
@@ -131,11 +131,11 @@ test('filterQuickJumpItems ranks exact/prefix matches first and supports multi-t
     thinkingByChannel: {},
   });
 
-  const cliMatches = filterQuickJumpItems(items, 'cli');
-  assert.equal(cliMatches[0]?.id, 'view:cli');
+  const studioMatches = filterQuickJumpItems(items, 'studio');
+  assert.equal(studioMatches[0]?.id, 'view:canvas');
 
-  const opsMatches = filterQuickJumpItems(items, 'approvals');
-  assert.equal(opsMatches[0]?.id, 'view:queue');
+  const threadMatches = filterQuickJumpItems(items, 'transcript');
+  assert.equal(threadMatches[0]?.id, 'view:voice');
 
   const sessionMatches = filterQuickJumpItems(items, 'ux navigation');
   assert.equal(sessionMatches[0]?.id, 'session:session-research');

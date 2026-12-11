@@ -59,6 +59,8 @@ export function useVoiceAgent(onFinalTranscript: (transcript: string) => void) {
   const audioCtxRef = useRef<AudioContext | null>(null);
   const currentSourceRef = useRef<AudioBufferSourceNode | null>(null);
   const playbackTimerRef = useRef<number | null>(null);
+  const speechSeqRef = useRef<number>(0);
+  const ttsAbortRef = useRef<AbortController | null>(null);
   const rafRef = useRef<number>(0);
 
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
@@ -83,6 +85,11 @@ export function useVoiceAgent(onFinalTranscript: (transcript: string) => void) {
   }, []);
 
   const stopSpeaking = useCallback(() => {
+    speechSeqRef.current += 1;
+    if (ttsAbortRef.current) {
+      ttsAbortRef.current.abort();
+      ttsAbortRef.current = null;
+    }
     if (currentSourceRef.current) {
       try {
         currentSourceRef.current.stop();
@@ -125,8 +132,13 @@ export function useVoiceAgent(onFinalTranscript: (transcript: string) => void) {
         return;
       }
 
+      const seq = speechSeqRef.current;
+      const isStale = () => seq !== speechSeqRef.current || isMutedRef.current;
+
       const runEnvelopeFallback = (durationMs: number) => {
+        if (isStale()) return;
         const startedAt = performance.now();
+        let hasBrowserSpeech = false;
         setVoiceState((prev) => ({ ...prev, isSpeaking: true }));
 
         if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -134,15 +146,33 @@ export function useVoiceAgent(onFinalTranscript: (transcript: string) => void) {
             const utter = new SpeechSynthesisUtterance(text);
             utter.rate = 1.06;
             utter.pitch = 1.08;
+            utter.onend = () => {
+              if (seq === speechSeqRef.current) stopSpeaking();
+            };
+            utter.onerror = () => {
+              if (seq === speechSeqRef.current) stopSpeaking();
+            };
             window.speechSynthesis.speak(utter);
+            hasBrowserSpeech = true;
           } catch {
             // headless safe
           }
         }
 
+        const maxDurationMs = hasBrowserSpeech
+          ? Math.max(durationMs * 2.5, 18_000)
+          : durationMs;
+
         playbackTimerRef.current = window.setInterval(() => {
+          if (isStale()) {
+            if (playbackTimerRef.current !== null) {
+              window.clearInterval(playbackTimerRef.current);
+              playbackTimerRef.current = null;
+            }
+            return;
+          }
           const elapsed = performance.now() - startedAt;
-          if (elapsed >= durationMs) {
+          if (elapsed >= maxDurationMs) {
             stopSpeaking();
             return;
           }
@@ -162,18 +192,25 @@ export function useVoiceAgent(onFinalTranscript: (transcript: string) => void) {
         }, 42);
       };
 
+      const abortController = new AbortController();
+      ttsAbortRef.current = abortController;
+
       try {
         const ttsRes = await fetch('/api/hermes/tts', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ text, mood }),
+          signal: abortController.signal,
         });
+
+        if (isStale()) return;
 
         if (!ttsRes.ok) {
           throw new Error('TTS endpoint unavailable');
         }
 
         const data = (await ttsRes.json()) as { audioBase64?: string };
+        if (isStale()) return;
         if (!data.audioBase64) {
           throw new Error('No audio returned');
         }
@@ -190,6 +227,7 @@ export function useVoiceAgent(onFinalTranscript: (transcript: string) => void) {
         }
 
         const audioBuffer = await ctx.decodeAudioData(bytes.buffer.slice(0));
+        if (isStale()) return;
         const source = ctx.createBufferSource();
         source.buffer = audioBuffer;
 
@@ -230,13 +268,20 @@ export function useVoiceAgent(onFinalTranscript: (transcript: string) => void) {
         }, 42);
 
         source.onended = () => {
-          stopSpeaking();
+          if (seq === speechSeqRef.current) {
+            stopSpeaking();
+          }
         };
 
         source.start(0);
       } catch {
-        const estimatedMs = Math.max(1400, Math.min(6000, text.split(/\s+/).length * 260));
+        if (isStale()) return;
+        const estimatedMs = Math.max(1400, Math.min(12_000, text.split(/\s+/).length * 260));
         runEnvelopeFallback(estimatedMs);
+      } finally {
+        if (ttsAbortRef.current === abortController) {
+          ttsAbortRef.current = null;
+        }
       }
     },
     [ensureAudioContext, stopSpeaking]
@@ -319,8 +364,11 @@ export function useVoiceAgent(onFinalTranscript: (transcript: string) => void) {
             setVoiceState((prev) => ({ ...prev, interimTranscript: interim }));
           }
         };
-        rec.onerror = () => {
-          // Keep UI clean; allow manual fallback
+        rec.onerror = (ev) => {
+          const code = ev?.error;
+          if (code === 'not-allowed' || code === 'service-not-allowed' || code === 'audio-capture') {
+            stopListening();
+          }
         };
         rec.onend = () => {
           if (isListeningRef.current) {
@@ -381,24 +429,22 @@ export function useVoiceAgent(onFinalTranscript: (transcript: string) => void) {
   }, [startListening, stopListening]);
 
   const toggleMute = useCallback(() => {
-    setVoiceState((prev) => {
-      const nextMuted = !prev.isMuted;
-      if (nextMuted) {
-        stopSpeaking();
-      }
-      return { ...prev, isMuted: nextMuted };
-    });
+    const nextMuted = !isMutedRef.current;
+    isMutedRef.current = nextMuted;
+    if (nextMuted) {
+      stopSpeaking();
+    }
+    setVoiceState((prev) => ({ ...prev, isMuted: nextMuted }));
   }, [stopSpeaking]);
 
   const setMuted = useCallback(
     (nextMuted: boolean) => {
-      setVoiceState((prev) => {
-        if (prev.isMuted === nextMuted) return prev;
-        if (nextMuted) {
-          stopSpeaking();
-        }
-        return { ...prev, isMuted: nextMuted };
-      });
+      if (isMutedRef.current === nextMuted) return;
+      isMutedRef.current = nextMuted;
+      if (nextMuted) {
+        stopSpeaking();
+      }
+      setVoiceState((prev) => (prev.isMuted === nextMuted ? prev : { ...prev, isMuted: nextMuted }));
     },
     [stopSpeaking]
   );
@@ -415,6 +461,10 @@ export function useVoiceAgent(onFinalTranscript: (transcript: string) => void) {
     return () => {
       stopListening();
       stopSpeaking();
+      if (audioCtxRef.current) {
+        void audioCtxRef.current.close().catch(() => {});
+        audioCtxRef.current = null;
+      }
     };
   }, [stopListening, stopSpeaking]);
 

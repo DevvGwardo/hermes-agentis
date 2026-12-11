@@ -1,4 +1,4 @@
-import { BLUE_NOISE_8X8_RANKS } from './brailleCanvasRaster';
+import { BLUE_NOISE_16X16_RANKS } from './brailleCanvasRaster';
 
 export type BrailleHorizonStyle = 'silk' | 'peaks' | 'pulse' | 'ribbon';
 
@@ -45,8 +45,8 @@ const BRAILLE_CHAR_TABLE: string[] = Array.from({ length: 256 }, (_, i) =>
 );
 
 const FIELD_DITHER_THRESH = Float32Array.from(
-  BLUE_NOISE_8X8_RANKS,
-  (rank) => 0.11 + ((rank + 0.5) / 64) * 0.72
+  BLUE_NOISE_16X16_RANKS,
+  (rank) => 0.11 + ((rank + 0.5) / 256) * 0.72
 );
 
 const FIELD_EXP_MAX = 8;
@@ -424,6 +424,8 @@ export function renderBrailleHorizon(params: BrailleHorizonParams): BrailleHoriz
       continue;
     }
 
+    const rowCos14 = isPulse ? Math.cos(uy * 14) : 0;
+    const rowSin14 = isPulse ? Math.sin(uy * 14) : 0;
     const isGridRow = !isRibbon && sy % gridStepY === 0;
     const isCrossArmY = !isRibbon && (sy % gridStepY === 1 || sy % gridStepY === gridStepY - 1);
     const isBaselineRule =
@@ -542,7 +544,7 @@ export function renderBrailleHorizon(params: BrailleHorizonParams): BrailleHoriz
       const skirt2 = uy > crest2 && d2 < 0.09 ? fastFieldExpNeg(d2 * d2 * 260) * 0.055 : 0;
       const skirt4 = uy > crest4 && d4 < 0.08 ? fastFieldExpNeg(d4 * d4 * 280) * 0.05 : 0;
 
-      const sinRipple = isPulse ? colSinU[sx] * Math.cos(uy * 14) + colCosU[sx] * Math.sin(uy * 14) : 0;
+      const sinRipple = isPulse ? colSinU[sx] * rowCos14 + colCosU[sx] * rowSin14 : 0;
       const fineRipple = isPulse ? (0.5 + 0.5 * sinRipple) * bottomAnchorWeight : 0;
 
       let peakBoost = 0;
@@ -580,17 +582,17 @@ export function renderBrailleHorizon(params: BrailleHorizonParams): BrailleHoriz
     const r1 = r0 + subW;
     const r2 = r1 + subW;
     const r3 = r2 + subW;
-    const bRow0 = (syBase & 7) << 3;
-    const bRow1 = ((syBase + 1) & 7) << 3;
-    const bRow2 = ((syBase + 2) & 7) << 3;
-    const bRow3 = ((syBase + 3) & 7) << 3;
+    const bRow0 = (syBase & 15) << 4;
+    const bRow1 = ((syBase + 1) & 15) << 4;
+    const bRow2 = ((syBase + 2) & 15) << 4;
+    const bRow3 = ((syBase + 3) & 15) << 4;
     const cellRowOff = r * cols;
 
     for (let c = 0; c < cols; c++) {
       const c2 = c * 2;
       const c2_1 = c2 + 1;
-      const bx0 = c2 & 7;
-      const bx1 = c2_1 & 7;
+      const bx0 = c2 & 15;
+      const bx1 = c2_1 & 15;
 
       const l00 = subLum[r0 + c2];
       const l01 = subLum[r0 + c2_1];
