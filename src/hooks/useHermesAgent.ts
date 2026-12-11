@@ -111,6 +111,7 @@ type HermesServerEvent =
   | { type: 'session'; session: HermesAgentSession }
   | { type: 'session_reset'; channelId: string; session: HermesAgentSession; item?: HermesServerItem | null }
   | { type: 'session_deleted'; channelId: string }
+  | { type: 'tasks_cleared'; channelId?: string; taskIds?: string[] }
   | { type: 'ui_patch'; channelId?: string; patch: UiCustomizationPatch };
 
 export interface UseHermesAgentOptions {
@@ -424,9 +425,13 @@ export function useHermesAgent(opts: UseHermesAgentOptions) {
         setApprovals((prev) => {
           const next = prev.filter((a) => a.id !== approval.id);
           if (approval.status === 'pending') next.push(approval);
-          else if (approval.status === 'rejected') optsRef.current.onCardSettled?.(approval.id, 'declined');
           return next;
         });
+        if (approval.status === 'rejected') {
+          optsRef.current.onCardSettled?.(approval.id, 'declined');
+        } else if (approval.status === 'approved') {
+          optsRef.current.onCardSettled?.(approval.id, 'approved');
+        }
         return;
       }
       const briefItem = pendingToBrief(item);
@@ -471,89 +476,100 @@ export function useHermesAgent(opts: UseHermesAgentOptions) {
     }
   }, []);
 
-  useEffect(() => {
-    let active = true;
-    (async () => {
-      try {
-        const [stateRes, gwRes, ctxRes, profRes] = await Promise.all([
-          fetch('/api/hermes/state'),
-          fetch('/api/hermes/gateway').catch(() => null),
-          fetch('/api/hermes/context').catch(() => null),
-          fetch('/api/hermes/profiles').catch(() => null),
-        ]);
-        if (!stateRes.ok) throw new Error(`HTTP ${stateRes.status}`);
-        const snap = (await stateRes.json()) as HermesStateSnapshot;
-        if (!active) return;
+  const syncFullState = useCallback(async (isActive: () => boolean = () => true) => {
+    try {
+      const [stateRes, gwRes, ctxRes, profRes] = await Promise.all([
+        fetch('/api/hermes/state'),
+        fetch('/api/hermes/gateway').catch(() => null),
+        fetch('/api/hermes/context').catch(() => null),
+        fetch('/api/hermes/profiles').catch(() => null),
+      ]);
+      if (!stateRes.ok) throw new Error(`HTTP ${stateRes.status}`);
+      const snap = (await stateRes.json()) as HermesStateSnapshot;
+      if (!isActive()) return;
 
-        setChannels((snap.channels ?? []).filter((c) => !c.archived).map(mapChannel));
-        if (Array.isArray(snap.sessions)) {
-          setSessions(snap.sessions);
-          for (const s of snap.sessions) {
-            optsRef.current.onSessionStatus?.(normalizeChannelId(s.channelId), s.status);
-          }
-        }
-        setApprovals(
-          (snap.pending ?? [])
-            .map((p) => pendingToApproval(p))
-            .filter((a): a is ApprovalCard => a !== null && a.status === 'pending')
-        );
-        setBrief(
-          (snap.pending ?? [])
-            .map(pendingToBrief)
-            .filter((b): b is BriefDecision => b !== null && !b.resolved)
-        );
-        setTasks((snap.tasks ?? []).map((t) => mapTask(t)));
-
-        const entries = (snap.items ?? [])
-          .map((item) => {
-            if (item.kind === 'assistant' && item.id) {
-              spokenItemIdsRef.current.add(item.id);
-            }
-            return hermesItemToEntry(item);
-          })
-          .filter((e): e is TerminalEntry => e !== null)
-          .sort((a, b) => (a.createdAtMs ?? 0) - (b.createdAtMs ?? 0));
-        for (const e of entries) optsRef.current.upsertEntry(e);
-
-        if (gwRes?.ok) {
-          const gw = (await gwRes.json()) as HermesGatewayStatus;
-          setGatewayStatus(gw);
-          if (Array.isArray(gw.toolsets)) setToolsets(gw.toolsets);
-        }
-        if (ctxRes?.ok) {
-          const ctx = (await ctxRes.json()) as {
-            skills?: HermesSkill[];
-            toolsets?: HermesToolset[];
-            cronJobs?: HermesCronJob[];
-          };
-          if (Array.isArray(ctx.skills)) setSkills(ctx.skills);
-          if (Array.isArray(ctx.toolsets)) setToolsets(ctx.toolsets);
-          if (Array.isArray(ctx.cronJobs)) setCronJobs(ctx.cronJobs);
-        }
-        if (profRes?.ok) {
-          const profData = (await profRes.json()) as { profiles?: HermesProfileSummary[] };
-          if (Array.isArray(profData.profiles)) setProfiles(profData.profiles);
-        }
-
-        setConnected(true);
-        setInitialLoading(false);
-      } catch {
-        if (active) {
-          setConnected(false);
-          setInitialLoading(false);
+      setChannels((snap.channels ?? []).filter((c) => !c.archived).map(mapChannel));
+      if (Array.isArray(snap.sessions)) {
+        setSessions(snap.sessions);
+        for (const s of snap.sessions) {
+          optsRef.current.onSessionStatus?.(normalizeChannelId(s.channelId), s.status);
         }
       }
-    })();
-    return () => {
-      active = false;
-    };
+      setApprovals(
+        (snap.pending ?? [])
+          .map((p) => pendingToApproval(p))
+          .filter((a): a is ApprovalCard => a !== null && a.status === 'pending')
+      );
+      setBrief(
+        (snap.pending ?? [])
+          .map(pendingToBrief)
+          .filter((b): b is BriefDecision => b !== null && !b.resolved)
+      );
+      setTasks((snap.tasks ?? []).map((t) => mapTask(t)));
+
+      const entries = (snap.items ?? [])
+        .map((item) => {
+          if (item.kind === 'assistant' && item.id) {
+            spokenItemIdsRef.current.add(item.id);
+          }
+          return hermesItemToEntry(item);
+        })
+        .filter((e): e is TerminalEntry => e !== null)
+        .sort((a, b) => (a.createdAtMs ?? 0) - (b.createdAtMs ?? 0));
+      for (const e of entries) optsRef.current.upsertEntry(e);
+
+      if (gwRes?.ok) {
+        const gw = (await gwRes.json()) as HermesGatewayStatus;
+        setGatewayStatus(gw);
+        if (Array.isArray(gw.toolsets)) setToolsets(gw.toolsets);
+      }
+      if (ctxRes?.ok) {
+        const ctx = (await ctxRes.json()) as {
+          skills?: HermesSkill[];
+          toolsets?: HermesToolset[];
+          cronJobs?: HermesCronJob[];
+        };
+        if (Array.isArray(ctx.skills)) setSkills(ctx.skills);
+        if (Array.isArray(ctx.toolsets)) setToolsets(ctx.toolsets);
+        if (Array.isArray(ctx.cronJobs)) setCronJobs(ctx.cronJobs);
+      }
+      if (profRes?.ok) {
+        const profData = (await profRes.json()) as { profiles?: HermesProfileSummary[] };
+        if (Array.isArray(profData.profiles)) setProfiles(profData.profiles);
+      }
+
+      setConnected(true);
+      setInitialLoading(false);
+    } catch {
+      if (isActive()) {
+        setConnected(false);
+        setInitialLoading(false);
+      }
+    }
   }, []);
 
   useEffect(() => {
+    let active = true;
+    void syncFullState(() => active);
+    return () => {
+      active = false;
+    };
+  }, [syncFullState]);
+
+  useEffect(() => {
+    let active = true;
+    let sawDisconnect = false;
     const es = new EventSource('/api/hermes/events');
-    es.onopen = () => setConnected(true);
+    es.onopen = () => {
+      setConnected(true);
+      if (sawDisconnect) {
+        sawDisconnect = false;
+        void syncFullState(() => active);
+      }
+    };
     es.onerror = () => {
-      if (es.readyState === EventSource.CLOSED) setConnected(false);
+      sawDisconnect = true;
+      setConnected(false);
     };
     es.onmessage = (ev) => {
       setConnected(true);
@@ -568,6 +584,16 @@ export function useHermesAgent(opts: UseHermesAgentOptions) {
             next.push(mapTask(data.task));
             return next;
           });
+        } else if (data.type === 'tasks_cleared') {
+          const clearedIds = new Set(data.taskIds ?? []);
+          const targetChannel = data.channelId ? normalizeChannelId(data.channelId) : '';
+          setTasks((prev) =>
+            prev.filter((t) => {
+              if (clearedIds.size > 0) return !clearedIds.has(t.id);
+              if (targetChannel && t.channelId !== targetChannel) return true;
+              return !(t.confirmedAtMs || t.rawStatus === 'cancelled');
+            })
+          );
         } else if (data.type === 'channel') {
           setChannels((prev) => {
             const mapped = mapChannel(data.channel);
@@ -587,6 +613,7 @@ export function useHermesAgent(opts: UseHermesAgentOptions) {
           );
         } else if (data.type === 'session_reset') {
           const resetChannelId = normalizeChannelId(data.channelId);
+          loadedChannelsRef.current.delete(resetChannelId);
           setSessions((prev) => {
             const next = prev.filter((s) => s.channelId !== data.session.channelId);
             next.push(data.session);
@@ -595,14 +622,17 @@ export function useHermesAgent(opts: UseHermesAgentOptions) {
           setTasks((prev) =>
             prev.filter((t) => !(t.channelId === resetChannelId && t.id.startsWith('task-turn-')))
           );
+          setApprovals((prev) => prev.filter((a) => a.channelId !== resetChannelId));
           optsRef.current.onSessionStatus?.(resetChannelId, data.session.status);
           optsRef.current.onSessionReset?.(resetChannelId);
           if (data.item) applyItem(data.item, false);
         } else if (data.type === 'session_deleted') {
           const deletedId = normalizeChannelId(data.channelId);
+          loadedChannelsRef.current.delete(deletedId);
           setSessions((prev) => prev.filter((s) => s.channelId !== deletedId));
           setChannels((prev) => prev.filter((c) => c.id !== deletedId));
           setTasks((prev) => prev.filter((t) => t.channelId !== deletedId));
+          setApprovals((prev) => prev.filter((a) => a.channelId !== deletedId));
         } else if (data.type === 'ui_patch' && data.patch) {
           optsRef.current.onUiPatch?.(data.patch, data.channelId);
         }
@@ -613,10 +643,11 @@ export function useHermesAgent(opts: UseHermesAgentOptions) {
     const handleUnload = () => es.close();
     window.addEventListener('beforeunload', handleUnload);
     return () => {
+      active = false;
       window.removeEventListener('beforeunload', handleUnload);
       es.close();
     };
-  }, [applyItem]);
+  }, [applyItem, syncFullState]);
 
   const sendMessage = useCallback(
     async (
@@ -946,6 +977,37 @@ export function useHermesAgent(opts: UseHermesAgentOptions) {
     return (await res.json()) as { ok: boolean; task?: HermesTaskPayload };
   }, []);
 
+  const clearCompletedTasks = useCallback(async (channelId?: string) => {
+    const res = await fetch('/api/hermes/tasks/clear', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(channelId ? { channelId } : {}),
+    });
+    if (!res.ok) throw new Error(`clear tasks failed: HTTP ${res.status}`);
+    const data = (await res.json()) as { ok: boolean; removed?: number; taskIds?: string[] };
+    const clearedIds = new Set(data.taskIds ?? []);
+    if (clearedIds.size > 0) {
+      setTasks((prev) => prev.filter((t) => !clearedIds.has(t.id)));
+    }
+    return data;
+  }, []);
+
+  const resolveUnknownRun = useCallback(
+    async (runId: string, admissionId: string, executionGeneration: number) => {
+      const res = await fetch(`/api/hermes/runs/${encodeURIComponent(runId)}/resolve-unknown`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          admission_id: admissionId,
+          execution_generation: executionGeneration,
+        }),
+      });
+      if (!res.ok) throw new Error(`resolve unknown run failed: HTTP ${res.status}`);
+      return res.json();
+    },
+    []
+  );
+
   return useMemo(
     () => ({
       initialLoading,
@@ -986,6 +1048,8 @@ export function useHermesAgent(opts: UseHermesAgentOptions) {
       reopenTask,
       cancelTask,
       steerTask,
+      clearCompletedTasks,
+      resolveUnknownRun,
     }),
     [
       initialLoading,
@@ -1025,6 +1089,8 @@ export function useHermesAgent(opts: UseHermesAgentOptions) {
       reopenTask,
       cancelTask,
       steerTask,
+      clearCompletedTasks,
+      resolveUnknownRun,
     ]
   );
 }

@@ -496,6 +496,7 @@ export default function App() {
     reopenTask: hermesReopenTask,
     cancelTask: hermesCancelTask,
     steerTask: hermesSteerTask,
+    clearCompletedTasks: hermesClearCompletedTasks,
   } = hermes;
 
   useEffect(() => {
@@ -1737,14 +1738,10 @@ export default function App() {
       setDismissedTaskIds((prev) => new Set([...prev, ...toRemove]));
       setTasks((prev) => prev.filter((t) => !idSet.has(t.id)));
       if (hermesConnected) {
-        void fetch('/api/hermes/tasks/clear', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ channelId }),
-        }).catch(() => {});
+        void hermesClearCompletedTasks(channelId).catch(() => {});
       }
     },
-    [hermesConnected]
+    [hermesClearCompletedTasks, hermesConnected]
   );
 
   const handleSteerTask = useCallback(

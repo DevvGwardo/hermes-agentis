@@ -14,6 +14,13 @@ import {
   type UpdateStepResult,
   type UserPreferencesSnapshot,
 } from './settingsSnapshot.ts';
+import {
+  isValidCustomProfileSlug,
+  isValidHttpUrl,
+  normalizeBaseUrl,
+  normalizeProfileId,
+  type HermesProfileDefinition,
+} from './profileRegistry.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -60,12 +67,83 @@ export interface PreferencesVaultStore {
   clearReceipt: () => void;
 }
 
-function writeJsonAtomic(filePath: string, payload: unknown): void {
+function writeJsonAtomic(filePath: string, payload: unknown, mode?: number): void {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
-  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), 'utf8');
-  fs.renameSync(tmpPath, filePath);
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
+  try {
+    fs.writeFileSync(
+      tmpPath,
+      JSON.stringify(payload, null, 2),
+      mode !== undefined ? { encoding: 'utf8', mode } : 'utf8'
+    );
+    fs.renameSync(tmpPath, filePath);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      // ignore cleanup failure
+    }
+    throw err;
+  }
+}
+
+export interface CustomProfilesStore {
+  filePath: string;
+  readProfiles: () => HermesProfileDefinition[];
+  writeProfiles: (profiles: readonly HermesProfileDefinition[]) => void;
+}
+
+export function createCustomProfilesStore(dataDir: string): CustomProfilesStore {
+  const filePath = path.join(dataDir, 'custom-profiles.json');
+
+  const readProfiles = (): HermesProfileDefinition[] => {
+    try {
+      if (!fs.existsSync(filePath)) return [];
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as unknown;
+      if (!Array.isArray(parsed)) return [];
+      const out: HermesProfileDefinition[] = [];
+      const seen = new Set<string>();
+      for (const item of parsed) {
+        if (!item || typeof item !== 'object') continue;
+        const rec = item as Record<string, unknown>;
+        const rawId = typeof rec.id === 'string' ? rec.id : '';
+        if (!isValidCustomProfileSlug(rawId)) continue;
+        const id = normalizeProfileId(rawId);
+        if (seen.has(id)) continue;
+        const mode = rec.mode === 'standalone' ? 'standalone' : 'multiplexed';
+        const baseUrl =
+          mode === 'standalone' && typeof rec.baseUrl === 'string' && isValidHttpUrl(rec.baseUrl)
+            ? normalizeBaseUrl(rec.baseUrl)
+            : undefined;
+        if (mode === 'standalone' && !baseUrl) continue;
+        seen.add(id);
+        out.push({
+          id,
+          label: typeof rec.label === 'string' && rec.label.trim() ? rec.label.trim() : id,
+          mode,
+          ...(baseUrl ? { baseUrl } : {}),
+          ...(typeof rec.apiKey === 'string' && rec.apiKey.trim()
+            ? { apiKey: rec.apiKey.trim() }
+            : {}),
+          source: 'custom',
+          ...(typeof rec.description === 'string' && rec.description.trim()
+            ? { description: rec.description.trim() }
+            : {}),
+        });
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  };
+
+  const writeProfiles = (profiles: readonly HermesProfileDefinition[]): void => {
+    fs.mkdirSync(dataDir, { recursive: true });
+    writeJsonAtomic(filePath, profiles, 0o600);
+  };
+
+  return { filePath, readProfiles, writeProfiles };
 }
 
 export function resolveVoxcellDataDir(
@@ -378,9 +456,11 @@ export async function fetchUpstreamReleaseInfo(
         html_url?: string;
         target_commitish?: string;
       };
+      const rawCommitish = rel.target_commitish?.trim() || '';
+      const commitSha = /^[0-9a-f]{7,40}$/i.test(rawCommitish) ? rawCommitish.slice(0, 7) : null;
       return {
         latestVersion: rel.tag_name ? rel.tag_name.replace(/^v/i, '') : null,
-        latestCommit: rel.target_commitish ? rel.target_commitish.slice(0, 7) : null,
+        latestCommit: commitSha,
         releaseTitle: rel.name || rel.tag_name || undefined,
         releaseNotes: rel.body ? rel.body.slice(0, 500) : undefined,
         releaseUrl: rel.html_url || undefined,
@@ -712,15 +792,26 @@ export async function applyGitPullUpdate(appRoot: string): Promise<{
   if (afterCommit && beforeCommit && afterCommit !== beforeCommit) {
     try {
       const changedFiles = await runGit(appRoot, ['diff', '--name-only', beforeCommit, afterCommit]);
+      const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+      const bunBin = process.platform === 'win32' ? 'bun.exe' : 'bun';
+      const hasBunBinary = async (): Promise<boolean> => {
+        try {
+          await execFileAsync(bunBin, ['--version'], { cwd: appRoot, timeout: 5_000 });
+          return true;
+        } catch {
+          return false;
+        }
+      };
+
       if (/(^|\n)(package\.json|bun\.lock|package-lock\.json)(\n|$)/.test(changedFiles)) {
-        const useBun = fs.existsSync(path.join(appRoot, 'bun.lock'));
-        await execFileAsync(useBun ? 'bun' : 'npm', ['install'], {
+        const useBun = fs.existsSync(path.join(appRoot, 'bun.lock')) && (await hasBunBinary());
+        await execFileAsync(useBun ? bunBin : npmBin, ['install'], {
           cwd: appRoot,
           timeout: 120_000,
         });
         steps.push({ id: 'deps', label: 'Synced updated dependencies', status: 'ok' });
       }
-      await execFileAsync('npm', ['run', 'build'], {
+      await execFileAsync(npmBin, ['run', 'build'], {
         cwd: appRoot,
         timeout: 120_000,
       });

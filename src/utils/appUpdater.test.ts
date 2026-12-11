@@ -13,6 +13,7 @@ import {
 import {
   applyGitPullUpdate,
   buildAppUpdateStatus,
+  createCustomProfilesStore,
   createPreferencesVaultStore,
   readLocalBuildMetadata,
   resolveVoxcellDataDir,
@@ -349,5 +350,55 @@ test('applyGitPullUpdate fast-forwards an untracked branch (rune-desktop) withou
     assert.equal(fs.readFileSync(path.join(localDir, 'notes.txt'), 'utf8'), 'v2\n');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('createCustomProfilesStore persists valid custom profiles and filters invalid entries', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'voxcell-profiles-test-'));
+  try {
+    const store = createCustomProfilesStore(dir);
+    assert.deepEqual(store.readProfiles(), []);
+
+    store.writeProfiles([
+      {
+        id: 'coder',
+        label: 'Coder Agent',
+        mode: 'standalone',
+        baseUrl: 'http://127.0.0.1:8643/',
+        apiKey: 'secret-token',
+        source: 'custom',
+        description: 'Local coding instance',
+      },
+      {
+        id: 'research',
+        label: 'Research',
+        mode: 'multiplexed',
+        source: 'custom',
+      },
+    ]);
+
+    const loaded = store.readProfiles();
+    assert.equal(loaded.length, 2);
+    assert.equal(loaded[0].id, 'coder');
+    assert.equal(loaded[0].baseUrl, 'http://127.0.0.1:8643');
+    assert.equal(loaded[0].apiKey, 'secret-token');
+    assert.equal(loaded[1].id, 'research');
+    assert.equal(loaded[1].mode, 'multiplexed');
+
+    // Corrupt / invalid entries on disk should be safely skipped
+    fs.writeFileSync(
+      store.filePath,
+      JSON.stringify([
+        { id: 'default', mode: 'multiplexed' },
+        { id: 'bad-standalone', mode: 'standalone', baseUrl: 'not-a-url' },
+        { id: 'valid-one', mode: 'multiplexed', label: 'Valid' },
+      ]),
+      'utf8'
+    );
+    const sanitized = store.readProfiles();
+    assert.equal(sanitized.length, 1);
+    assert.equal(sanitized[0].id, 'valid-one');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
