@@ -60,14 +60,13 @@ export function extractImageFilename(raw: string, fallback = 'image'): string {
 }
 
 /**
- * Strips `file://` URI prefix and quotes from a local path while preserving
- * Windows drive letters (`C:/...`) and Unix leading slashes (`/...`).
+ * Strips `file://` URI prefix and surrounding quotes/angle-brackets from a local path
+ * while preserving Windows drive letters (`C:/...`), spaces, and Unix leading slashes (`/...`).
  */
 export function normalizeLocalImagePath(raw: string): string {
   let value = raw.trim().replace(/^["'`<]+|["'`>]+$/g, '');
   if (/^file:\/\//i.test(value)) {
     value = value.replace(/^file:\/\//i, '');
-    // file:///C:/Users/... -> C:/Users/...
     if (/^\/[a-zA-Z]:[\\/]/.test(value)) {
       value = value.slice(1);
     }
@@ -161,7 +160,26 @@ export function resolveChatImageItem(
   };
 }
 
-const STANDALONE_MD_IMAGE_RE = /^!\[([^\]\n]*)\]\(([^)\n]+)\)$/;
+/**
+ * Formats an attached local image path into a clean Markdown image line.
+ * Wraps paths containing spaces or parentheses in angle brackets so Markdown stays valid.
+ */
+export function formatAttachedImageMarkdown(filename: string, localPath: string): string {
+  const safeAlt = filename.replace(/[\[\]]/g, '').trim() || 'image';
+  const needsAngles = /[\s()]/.test(localPath);
+  return needsAngles ? `![${safeAlt}](<${localPath}>)` : `![${safeAlt}](${localPath})`;
+}
+
+/**
+ * Appends a lightweight cache-busting query param when manually reloading an image.
+ */
+export function withImageCacheBust(src: string, nonce: number): string {
+  if (nonce <= 0 || src.startsWith('data:')) return src;
+  const sep = src.includes('?') ? '&' : '?';
+  return `${src}${sep}_r=${nonce}`;
+}
+
+const STANDALONE_MD_IMAGE_RE = /^!\[([^\]\n]*)\]\((?:<([^>\n]+)>|([^)\n]+))\)$/;
 const STANDALONE_MEDIA_LINE_RE = /^MEDIA:\s*(.+)$/i;
 
 /**
@@ -174,7 +192,7 @@ export function parseStandaloneImageLine(line: string): ChatImageItem | null {
 
   const mdMatch = STANDALONE_MD_IMAGE_RE.exec(trimmed);
   if (mdMatch) {
-    return resolveChatImageItem(mdMatch[2], mdMatch[1], true);
+    return resolveChatImageItem(mdMatch[2] || mdMatch[3] || '', mdMatch[1], true);
   }
 
   const mediaMatch = STANDALONE_MEDIA_LINE_RE.exec(trimmed);
@@ -185,9 +203,13 @@ export function parseStandaloneImageLine(line: string): ChatImageItem | null {
   return null;
 }
 
-const INLINE_MD_IMAGE_RE = /!\[([^\]\n]*)\]\(([^)\n]+)\)/g;
+const INLINE_MD_IMAGE_RE = /!\[([^\]\n]*)\]\((?:<([^>\n]+)>|([^)\n]+))\)/g;
 const BARE_REMOTE_IMAGE_RE = new RegExp(
   `(https?:\\/\\/[^\\s<>()"'\`]+?\\.${IMAGE_EXT_PATTERN}(?:\\?[^\\s<>()"'\`]*)?)`,
+  'gi'
+);
+const QUOTED_LOCAL_IMAGE_PATH_RE = new RegExp(
+  `[\`"']((?:file:\\/\\/\\/?[^\`"'\\n<>]+|[a-zA-Z]:\\\\[^\`"'\\n<>]+|(?:~\\/|\\.\\.?\\/|\\/)?(?:[^\`"'\\n<>\\/\\\\]+[\\/\\\\])+[^\`"'\\n<>\\/\\\\]+)\\.${IMAGE_EXT_PATTERN})[\`"']`,
   'gi'
 );
 const LOCAL_IMAGE_PATH_RE = new RegExp(
@@ -205,7 +227,8 @@ function stripFencedCodeBlocks(raw: string): string {
 
 /**
  * Extracts all unique image references (Markdown images, MEDIA: lines, bare image URLs,
- * and local image file paths) from a chat message, skipping fenced code blocks.
+ * and local image file paths — including quoted paths with spaces) from a chat message,
+ * skipping fenced code blocks.
  */
 export function extractMessageImages(
   raw: string,
@@ -230,11 +253,11 @@ export function extractMessageImages(
     }
   }
 
-  // 2. Markdown images ![alt](src)
+  // 2. Markdown images ![alt](src) or ![alt](<path with spaces>)
   INLINE_MD_IMAGE_RE.lastIndex = 0;
   let m: RegExpExecArray | null;
   while ((m = INLINE_MD_IMAGE_RE.exec(cleaned)) !== null) {
-    pushUnique(resolveChatImageItem(m[2], m[1], true));
+    pushUnique(resolveChatImageItem(m[2] || m[3] || '', m[1], true));
   }
 
   // 3. Bare remote image URLs
@@ -243,7 +266,15 @@ export function extractMessageImages(
     pushUnique(resolveChatImageItem(m[1], undefined, false));
   }
 
-  // 4. Local image file paths mentioned inline or in backticks
+  // 4. Quoted or backticked local paths (may contain spaces, e.g. `C:\Users\My Name\shot.png`)
+  QUOTED_LOCAL_IMAGE_PATH_RE.lastIndex = 0;
+  while ((m = QUOTED_LOCAL_IMAGE_PATH_RE.exec(cleaned)) !== null) {
+    const candidate = m[1];
+    if (!candidate || /^https?:/i.test(candidate)) continue;
+    pushUnique(resolveChatImageItem(candidate, undefined, false));
+  }
+
+  // 5. Unquoted local image file paths
   LOCAL_IMAGE_PATH_RE.lastIndex = 0;
   while ((m = LOCAL_IMAGE_PATH_RE.exec(cleaned)) !== null) {
     const candidate = m[1];

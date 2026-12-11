@@ -30,6 +30,7 @@ import {
   Home,
   MessageSquare,
   Activity,
+  ImagePlus,
 } from 'lucide-react';
 import type {
   ApprovalCard,
@@ -103,7 +104,7 @@ import { MobileWorkspaceBar } from './MobileWorkspaceBar';
 import { SlashCommandPalette } from './SlashCommandPalette';
 import { ThreadMessageContent, renderHighlightedText } from './ThreadMessageContent';
 import { ThreadImageGallery } from './ThreadImageGallery';
-import { extractMessageImages } from '../utils/threadImages';
+import { extractMessageImages, formatAttachedImageMarkdown } from '../utils/threadImages';
 import { ThreadTaskBanner } from './ThreadTaskBanner';
 import { ThreadTraceTree } from './ThreadTraceTree';
 import { ThreadTurnMinimap } from './ThreadTurnMinimap';
@@ -287,6 +288,12 @@ export function VoiceWorkspacePane({
 }: VoiceWorkspacePaneProps) {
   const [tick, setTick] = useState(0);
   const [input, setInput] = useState('');
+  const [pendingImages, setPendingImages] = useState<
+    Array<{ id: string; filename: string; path: string; previewUrl: string }>
+  >([]);
+  const [uploadingImages, setUploadingImages] = useState(false);
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [slashPaletteForced, setSlashPaletteForced] = useState(false);
   const [slashSelectedIndex, setSlashSelectedIndex] = useState(0);
   const [hermesInspectorOpen, setHermesInspectorOpen] = useState(false);
@@ -973,14 +980,65 @@ export function VoiceWorkspacePane({
     ]
   );
 
+  const uploadImageFiles = async (fileList: FileList | File[]) => {
+    const imageFiles = Array.from(fileList)
+      .filter((f) => f.type.startsWith('image/'))
+      .slice(0, Math.max(0, 8 - pendingImages.length));
+    if (imageFiles.length === 0) return;
+    setUploadingImages(true);
+    try {
+      const uploaded: Array<{ id: string; filename: string; path: string; previewUrl: string }> = [];
+      for (const file of imageFiles) {
+        const dataUri = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = () => reject(new Error('Failed to read image'));
+          reader.readAsDataURL(file);
+        }).catch(() => '');
+        if (!dataUri) continue;
+        const resp = await fetch('/api/hermes/uploads', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            filename: file.name || 'pasted-image.png',
+            mimeType: file.type || 'image/png',
+            dataBase64: dataUri,
+          }),
+        }).catch(() => null);
+        if (!resp?.ok) continue;
+        const payload = (await resp.json().catch(() => null)) as
+          | { path?: string; filename?: string; previewUrl?: string }
+          | null;
+        if (payload?.path && payload?.previewUrl) {
+          uploaded.push({
+            id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            filename: payload.filename || file.name || 'image.png',
+            path: payload.path,
+            previewUrl: payload.previewUrl,
+          });
+        }
+      }
+      if (uploaded.length > 0) {
+        setPendingImages((prev) => [...prev, ...uploaded].slice(0, 8));
+      }
+    } finally {
+      setUploadingImages(false);
+    }
+  };
+
   const submitCurrentInput = () => {
     const trimmed = input.trim();
-    if (!trimmed) return;
+    if (!trimmed && pendingImages.length === 0) return;
+    const attachmentLines = pendingImages.map((img) =>
+      formatAttachedImageMarkdown(img.filename, img.path)
+    );
+    const combined = [trimmed, ...attachmentLines].filter(Boolean).join('\n');
     setInput('');
+    setPendingImages([]);
     setHistoryIdx(-1);
     setSlashPaletteForced(false);
     setHermesInspectorOpen(false);
-    onSubmitInput(trimmed, trimmed.startsWith('/') ? 'cli' : 'voice');
+    onSubmitInput(combined, trimmed.startsWith('/') && pendingImages.length === 0 ? 'cli' : 'voice');
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -1236,8 +1294,78 @@ export function VoiceWorkspacePane({
           </div>
         )}
 
+        {(pendingImages.length > 0 || uploadingImages) && (
+          <div
+            data-testid="composer-image-attachments"
+            className="lg:max-w-[740px] lg:mx-auto w-full mb-2 px-2.5 py-2 rounded-xl border border-white/12 bg-[#11141B]/92 flex flex-wrap items-center gap-2"
+          >
+            {pendingImages.map((img) => (
+              <div
+                key={img.id}
+                className="group/chip relative flex items-center gap-2 rounded-lg border border-white/12 bg-black/45 p-1 pr-2 max-w-[200px]"
+              >
+                <img
+                  src={img.previewUrl}
+                  alt={img.filename}
+                  className="w-9 h-9 rounded-md object-cover bg-black/60 shrink-0"
+                />
+                <span className="font-mono text-[10.5px] text-zinc-200 truncate">
+                  {img.filename}
+                </span>
+                <button
+                  type="button"
+                  aria-label={`Remove ${img.filename}`}
+                  onClick={() =>
+                    setPendingImages((prev) => prev.filter((item) => item.id !== img.id))
+                  }
+                  className="w-5 h-5 rounded-md text-zinc-400 hover:text-white hover:bg-white/12 inline-flex items-center justify-center shrink-0 cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            ))}
+            {uploadingImages && (
+              <span className="font-mono text-[11px] text-zinc-400 px-1">
+                Attaching image…
+              </span>
+            )}
+          </div>
+        )}
+
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/*"
+          multiple
+          className="hidden"
+          onChange={(e) => {
+            if (e.target.files?.length) {
+              void uploadImageFiles(e.target.files);
+            }
+            e.target.value = '';
+          }}
+        />
+
         <form
           onSubmit={handleSubmit}
+          onDragOver={(e) => {
+            if (Array.from(e.dataTransfer.types || []).includes('Files')) {
+              e.preventDefault();
+              setIsDraggingFiles(true);
+            }
+          }}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              setIsDraggingFiles(false);
+            }
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            setIsDraggingFiles(false);
+            if (e.dataTransfer.files?.length) {
+              void uploadImageFiles(e.dataTransfer.files);
+            }
+          }}
           className={`lg:max-w-[740px] lg:mx-auto w-full flex flex-col lg:flex-row lg:items-end gap-1.5 lg:gap-2 rounded-[22px] lg:rounded-xl border px-3 py-2.5 lg:px-3 lg:py-2 transition-colors duration-150 ${
             uiConfig.composerStyle === 'minimal'
               ? 'border-white/10 bg-[#11141B]/85 shadow-none'
@@ -1245,7 +1373,7 @@ export function VoiceWorkspacePane({
               ? 'border-white/16 bg-[#11141B]/94 shadow-[0_14px_38px_rgba(0,0,0,0.52)]'
               : 'shadow-[0_-6px_28px_rgba(0,0,0,0.42)] lg:shadow-none'
           } ${
-            voiceState.isListening
+            isDraggingFiles || voiceState.isListening
               ? 'border-[var(--ui-accent)] bg-[#131722]/96'
               : uiConfig.composerStyle === 'docked'
               ? 'ui-composer-docked'
@@ -1272,6 +1400,16 @@ export function VoiceWorkspacePane({
             >
               <Slash className="w-3.5 h-3.5" />
             </button>
+            <button
+              type="button"
+              data-testid="composer-attach-image-btn"
+              onClick={() => fileInputRef.current?.click()}
+              aria-label="Attach images"
+              title="Attach images (or paste / drop)"
+              className="hidden lg:flex w-8 h-8 rounded-lg border border-white/[0.08] bg-white/[0.03] text-zinc-400 hover:text-white hover:border-white/20 items-center justify-center transition-colors shrink-0 cursor-pointer"
+            >
+              <ImagePlus className="w-3.5 h-3.5" />
+            </button>
 
             <label htmlFor="hermes-voice-input" className="sr-only">
               Voice transcript or command input
@@ -1289,6 +1427,15 @@ export function VoiceWorkspacePane({
                 }
               }}
               onKeyDown={handleKeyDown}
+              onPaste={(e) => {
+                const files = Array.from(e.clipboardData?.files || []).filter((f) =>
+                  f.type.startsWith('image/')
+                );
+                if (files.length > 0) {
+                  e.preventDefault();
+                  void uploadImageFiles(files);
+                }
+              }}
               placeholder={composerPlaceholder}
               className="flex-1 min-w-0 bg-transparent text-[14px] lg:text-sm text-white placeholder:text-zinc-500 focus:outline-none py-1.5 px-1 lg:px-0 resize-none leading-[20px] min-h-[32px] max-h-[132px] overflow-y-auto cyber-scroll"
             />
@@ -1316,6 +1463,15 @@ export function VoiceWorkspacePane({
               >
                 <Slash className="w-3.5 h-3.5" />
                 <span>Commands</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                aria-label="Attach images"
+                title="Attach images"
+                className="w-9 h-9 rounded-full border border-white/10 bg-white/[0.06] text-zinc-300 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <ImagePlus className="w-4 h-4" />
               </button>
             </div>
 
@@ -1354,12 +1510,12 @@ export function VoiceWorkspacePane({
 
               <button
                 type="submit"
-                disabled={!input.trim()}
+                disabled={!input.trim() && pendingImages.length === 0}
                 data-testid="composer-send-btn"
                 aria-label="Send message or command"
-                title={input.trim() ? 'Send' : 'Type a prompt or /command'}
+                title={input.trim() || pendingImages.length > 0 ? 'Send' : 'Type a prompt or /command'}
                 className={`w-9 h-9 lg:w-8 lg:h-8 rounded-full lg:rounded-lg flex items-center justify-center transition-all duration-150 shrink-0 ${
-                  input.trim()
+                  input.trim() || pendingImages.length > 0
                     ? 'ui-accent-btn hover:opacity-90 active:scale-95 cursor-pointer'
                     : 'bg-white/[0.05] border border-white/10 text-zinc-500 cursor-not-allowed'
                 }`}
