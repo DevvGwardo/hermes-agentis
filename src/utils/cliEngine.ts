@@ -18,6 +18,7 @@ import {
   parseNaturalUiIntent,
   type UiCustomizationPatch,
 } from './uiCustomization';
+import { buildGameKickoffPrompt, buildGamePlaytestPrompt } from './gameStudio';
 
 export interface CliContext {
   activeChannel: ChannelId;
@@ -65,6 +66,8 @@ export type CliExecutionResult =
       setShader?: 'solid' | 'wire' | 'depth' | 'holo' | 'norm';
       setDitherStyle?: 'braille';
       uiPatch?: UiCustomizationPatch;
+      spawnGameStudio?: string;
+      installGameSkill?: boolean;
     }
   | {
       type: 'chat';
@@ -74,6 +77,7 @@ export type CliExecutionResult =
 export const AVAILABLE_COMMANDS = [
   '/help',
   '/new',
+  '/game',
   '/profiles',
   '/profile',
   '/brief',
@@ -183,6 +187,54 @@ export function executeCliInput(rawInput: string, ctx: CliContext): CliExecution
           '  /status                Report gateway link, transport, and active tasks',
           '  /clear                 Clear terminal feed',
         ].join('\n'),
+      };
+    }
+
+    case '/game': {
+      const sub = (args[0] ?? '').toLowerCase();
+      const rest = args.slice(1).join(' ').trim();
+      if (sub === 'studio' || sub === 'squad' || sub === 'team') {
+        const title = rest || 'Untitled Game';
+        return {
+          type: 'handled',
+          output: `Spawning 4-lane Game Dev Studio for "${title}" (Architect · Gameplay · Art & SFX · QA)...`,
+          mood: 'happy',
+          spokenText: `Launching your four-lane Game Dev Studio for ${title}.`,
+          spawnGameStudio: title,
+        };
+      }
+      if (sub === 'brief' || sub === 'proto' || sub === 'prototype' || sub === 'new') {
+        return {
+          type: 'chat',
+          prompt: buildGameKickoffPrompt(rest),
+        };
+      }
+      if (sub === 'playtest' || sub === 'qa' || sub === 'feel') {
+        return {
+          type: 'chat',
+          prompt: buildGamePlaytestPrompt(rest),
+        };
+      }
+      if (sub === 'skill' || sub === 'install-skill') {
+        return {
+          type: 'handled',
+          output: 'Installing bundled game-dev-studio SKILL.md into ~/.hermes/skills/gamedev/...',
+          mood: 'focused',
+          spokenText: 'Installing the Game Dev Studio skill into your local Hermes skills directory.',
+          installGameSkill: true,
+        };
+      }
+      return {
+        type: 'handled',
+        output: [
+          'VOXCELL GAME DEV STUDIO',
+          '  /game studio <title>      Spawn 4 parallel lanes (Architect, Gameplay, Art & SFX, QA)',
+          '  /game brief <concept>     Generate GDD + playable HTML5 Canvas prototype (click Play inline)',
+          '  /game playtest [notes]    Run a structured game-feel, collision & 60fps audit',
+          '  /game skill               Install bundled game-dev-studio/SKILL.md into ~/.hermes/skills',
+        ].join('\n'),
+        mood: 'focused',
+        spokenText: 'Game Dev Studio commands ready. Use /game studio, /game brief, /game playtest, or /game skill.',
       };
     }
 

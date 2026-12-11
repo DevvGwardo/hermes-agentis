@@ -2039,6 +2039,65 @@ async function createServer() {
     }
   });
 
+  // -------------------------------------------------------------------------
+  // Bundled Game Dev Studio Hermes Skill Routes
+  // -------------------------------------------------------------------------
+  const REPO_GAME_SKILL_PATH = path.join(
+    __dirname,
+    "skills",
+    "hermes",
+    "game-dev-studio",
+    "SKILL.md"
+  );
+
+  function resolveLocalGameSkillInstallPath(): string {
+    const hermesHomeRoot = process.env.HERMES_HOME_ROOT || path.join(os.homedir(), ".hermes");
+    return path.join(hermesHomeRoot, "skills", "gamedev", "game-dev-studio", "SKILL.md");
+  }
+
+  app.get("/api/hermes/game-skill", (_req, res) => {
+    try {
+      const markdown = fs.existsSync(REPO_GAME_SKILL_PATH)
+        ? fs.readFileSync(REPO_GAME_SKILL_PATH, "utf8")
+        : "";
+      const installedPath = resolveLocalGameSkillInstallPath();
+      res.json({
+        skillName: "game-dev-studio",
+        repoPath: "skills/hermes/game-dev-studio/SKILL.md",
+        installedPath,
+        isInstalledLocally: fs.existsSync(installedPath),
+        markdown,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : "Failed to load game-dev-studio skill",
+      });
+    }
+  });
+
+  app.post("/api/hermes/game-skill/install", (_req, res) => {
+    try {
+      if (!fs.existsSync(REPO_GAME_SKILL_PATH)) {
+        res.status(404).json({ error: "Bundled game-dev-studio SKILL.md not found." });
+        return;
+      }
+      const markdown = fs.readFileSync(REPO_GAME_SKILL_PATH, "utf8");
+      const targetPath = resolveLocalGameSkillInstallPath();
+      fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+      fs.writeFileSync(targetPath, markdown, "utf8");
+      res.json({
+        installed: true,
+        skillName: "game-dev-studio",
+        installedPath: targetPath,
+      });
+    } catch (err) {
+      res.status(500).json({
+        installed: false,
+        error: err instanceof Error ? err.message : "Unable to write game-dev-studio skill",
+      });
+    }
+  });
+
   app.post("/api/hermes/jev/evaluate", async (req, res) => {
     const startedAt = Date.now();
     try {

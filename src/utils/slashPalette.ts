@@ -17,6 +17,13 @@ export const SLASH_COMMAND_CATALOG: readonly SlashCommandSpec[] = [
     action: 'insert',
   },
   {
+    command: '/game',
+    usage: '/game <studio|brief|playtest|skill> [args]',
+    category: 'workspace',
+    summary: 'Launch a 4-lane Game Dev Studio, playable prototype brief, playtest audit, or install game skill',
+    action: 'insert',
+  },
+  {
     command: '/skills',
     usage: '/skills',
     category: 'hermes',
