@@ -296,35 +296,29 @@ test('executeCliInput handles /ui presets, natural arguments, reset, and /custom
   }
 });
 
-test('executeCliInput handles /game studio, brief, playtest, skill, and help', () => {
-  const studio = executeCliInput('/game studio Starlight Runner', baseCtx);
-  assert.equal(studio.type, 'handled');
-  if (studio.type === 'handled') {
-    assert.equal(studio.spawnGameStudio, 'Starlight Runner');
+test('executeCliInput handles meta-harness /handoff, /reset, and /steer commands', () => {
+  const handoff = executeCliInput('/handoff focus on collision polish', baseCtx);
+  assert.equal(handoff.type, 'handled');
+  if (handoff.type === 'handled') {
+    assert.equal(handoff.handoffFocus, 'focus on collision polish');
   }
 
-  const brief = executeCliInput('/game brief cyberpunk stealth platformer', baseCtx);
-  assert.equal(brief.type, 'chat');
-  if (brief.type === 'chat') {
-    assert.match(brief.prompt, /cyberpunk stealth platformer/i);
-    assert.match(brief.prompt, /HTML5 Canvas/i);
+  const reset = executeCliInput('/reset', baseCtx);
+  assert.equal(reset.type, 'handled');
+  if (reset.type === 'handled') {
+    assert.equal(reset.resetSession, true);
   }
 
-  const playtest = executeCliInput('/game playtest dash feels sluggish', baseCtx);
-  assert.equal(playtest.type, 'chat');
-  if (playtest.type === 'chat') {
-    assert.match(playtest.prompt, /dash feels sluggish/i);
+  const steer = executeCliInput('/steer keep the patch minimal', baseCtx);
+  assert.equal(steer.type, 'handled');
+  if (steer.type === 'handled') {
+    assert.equal(steer.steerInstruction, 'keep the patch minimal');
   }
 
-  const skill = executeCliInput('/game skill', baseCtx);
-  assert.equal(skill.type, 'handled');
-  if (skill.type === 'handled') {
-    assert.equal(skill.installGameSkill, true);
-  }
-
-  const help = executeCliInput('/game', baseCtx);
-  assert.equal(help.type, 'handled');
-  if (help.type === 'handled') {
-    assert.match(help.output, /GAME DEV STUDIO/i);
+  const emptySteer = executeCliInput('/steer', baseCtx);
+  assert.equal(emptySteer.type, 'handled');
+  if (emptySteer.type === 'handled') {
+    assert.equal(emptySteer.steerInstruction, undefined);
+    assert.match(emptySteer.output, /Usage:/i);
   }
 });

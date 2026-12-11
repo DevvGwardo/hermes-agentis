@@ -1,4 +1,4 @@
-export interface PlayableDetection {
+export interface PreviewableArtifact {
   playable: boolean;
   kind: 'html' | 'svg' | 'canvas-js' | 'none';
   label: string;
@@ -63,10 +63,10 @@ const ERROR_OVERLAY_SCRIPT = `<script>
 </script>`;
 
 /**
- * Detects whether a fenced code block can be executed safely inside Voxcell's
- * inline sandboxed game preview iframe.
+ * Detects whether a fenced code block can be previewed safely inside Voxcell's
+ * inline sandboxed iframe without touching Hermes Agent's context.
  */
-export function detectPlayableCodeBlock(language: string, code: string): PlayableDetection {
+export function detectPreviewableArtifact(language: string, code: string): PreviewableArtifact {
   const lang = language.trim().toLowerCase();
   const trimmed = code.trim();
   if (!trimmed || trimmed.length < 24) {
@@ -74,13 +74,13 @@ export function detectPlayableCodeBlock(language: string, code: string): Playabl
   }
 
   if (lang === 'html' || lang === 'htm') {
-    const looksInteractive =
+    const looksRenderable =
       /<canvas\b/i.test(trimmed) ||
       /<script\b/i.test(trimmed) ||
       /<svg\b/i.test(trimmed) ||
       /<!doctype\s+html/i.test(trimmed) ||
       /<html\b/i.test(trimmed);
-    if (looksInteractive) {
+    if (looksRenderable) {
       return { playable: true, kind: 'html', label: 'HTML5 Preview' };
     }
   }
@@ -90,12 +90,12 @@ export function detectPlayableCodeBlock(language: string, code: string): Playabl
   }
 
   if (lang === 'js' || lang === 'javascript') {
-    const looksLikeCanvasGame =
+    const looksLikeCanvasScript =
       /\brequestAnimationFrame\s*\(/.test(trimmed) &&
       (/\bgetContext\s*\(/.test(trimmed) ||
         /\bctx\s*\./.test(trimmed) ||
         /\bcanvas\s*\./.test(trimmed));
-    if (looksLikeCanvasGame) {
+    if (looksLikeCanvasScript) {
       return { playable: true, kind: 'canvas-js', label: 'Canvas Sandbox' };
     }
   }
@@ -104,11 +104,11 @@ export function detectPlayableCodeBlock(language: string, code: string): Playabl
 }
 
 /**
- * Wraps a playable HTML, SVG, or standalone Canvas JS snippet into a complete
- * dark-themed HTML5 document with a non-intrusive runtime error overlay.
+ * Wraps a previewable HTML, SVG, or standalone Canvas JS snippet into a
+ * self-contained HTML5 document with a non-intrusive runtime error overlay.
  */
-export function buildPlayableHtmlDocument(language: string, code: string): string {
-  const detection = detectPlayableCodeBlock(language, code);
+export function buildPreviewHtmlDocument(language: string, code: string): string {
+  const detection = detectPreviewableArtifact(language, code);
   const trimmed = code.trim();
 
   if (detection.kind === 'html') {
@@ -143,7 +143,6 @@ ${trimmed}
 </html>`;
   }
 
-  // Standalone Canvas JS harness: provides a responsive #game canvas + 2D ctx
   const safeCode = trimmed.replace(/<\/script>/gi, '<\\/script>');
   return `<!doctype html>
 <html lang="en">
@@ -157,9 +156,9 @@ ${trimmed}
 ${ERROR_OVERLAY_SCRIPT}
 </head>
 <body>
-<canvas id="game" tabindex="0"></canvas>
+<canvas id="stage" tabindex="0"></canvas>
 <script>
-const canvas = document.getElementById('game');
+const canvas = document.getElementById('stage');
 const ctx = canvas.getContext('2d');
 function __resize(){
   canvas.width = Math.max(320, window.innerWidth);
@@ -176,10 +175,10 @@ ${safeCode}
 }
 
 /**
- * Infers a clean download filename for a fenced code block based on its
- * language tag and optional filename comment on line 1 (e.g. `// player.ts`).
+ * Infers a clean download filename for a fenced code block from its first-line
+ * path comment (e.g. `// src/engine.ts`) or language tag.
  */
-export function inferDownloadFilename(language: string, code: string): string {
+export function inferArtifactFilename(language: string, code: string): string {
   const firstLine = code.trim().split(/\r?\n/, 1)[0]?.trim() ?? '';
   const commentFile = firstLine.match(
     /^(?:\/\/|#|<!--|\/\*)\s*(?:file:\s*)?([a-zA-Z0-9._/-]+\.[a-zA-Z0-9]{1,8})\b/
@@ -193,9 +192,9 @@ export function inferDownloadFilename(language: string, code: string): string {
 
   const lang = language.trim().toLowerCase();
   const ext = EXTENSION_BY_LANG[lang] ?? 'txt';
-  const detection = detectPlayableCodeBlock(language, code);
-  if (detection.kind === 'html') return 'game-prototype.html';
-  if (detection.kind === 'canvas-js') return 'game-canvas.js';
+  const detection = detectPreviewableArtifact(language, code);
+  if (detection.kind === 'html') return 'preview.html';
+  if (detection.kind === 'canvas-js') return 'canvas-sketch.js';
   if (ext === 'glsl' || ext === 'wgsl' || ext === 'frag' || ext === 'vert') {
     return `shader.${ext}`;
   }

@@ -17,10 +17,24 @@ export const SLASH_COMMAND_CATALOG: readonly SlashCommandSpec[] = [
     action: 'insert',
   },
   {
-    command: '/game',
-    usage: '/game <studio|brief|playtest|skill> [args]',
-    category: 'workspace',
-    summary: 'Launch a 4-lane Game Dev Studio, playable prototype brief, playtest audit, or install game skill',
+    command: '/handoff',
+    usage: '/handoff [next focus]',
+    category: 'session',
+    summary: 'Compact active lane into a lean brief and rotate to a fresh Hermes context window',
+    action: 'insert',
+  },
+  {
+    command: '/reset',
+    usage: '/reset',
+    category: 'session',
+    summary: 'Rotate active lane to a clean Hermes session (resets context window)',
+    action: 'run',
+  },
+  {
+    command: '/steer',
+    usage: '/steer <instruction>',
+    category: 'runs',
+    summary: 'Steer an active Hermes run mid-flight without waiting (/v1/runs/{id}/steer)',
     action: 'insert',
   },
   {

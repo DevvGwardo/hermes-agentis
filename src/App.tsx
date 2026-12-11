@@ -46,7 +46,7 @@ import {
 } from './utils/canvasSessions';
 import { classifyGatewaySessionOrigin } from './utils/hermesProtocol';
 import { executeCliInput } from './utils/cliEngine';
-import { buildGameStudioLanes } from './utils/gameStudio';
+import { buildCompactHandoffBrief } from './utils/metaHarness';
 import {
   deriveSessionFromPrompt,
   pickNextShapeAndTint,
@@ -1186,112 +1186,74 @@ export default function App() {
       });
 
       if (result.type === 'handled') {
-        if (result.spawnGameStudio) {
-          const studioProfile = stateRef.current.draftProfile || 'default';
-          const lanes = buildGameStudioLanes(result.spawnGameStudio, studioProfile);
-          let firstSlug: ChannelId | null = null;
-          let runningSessions = [...stateRef.current.canvasSessions];
-          const createdSessions: CanvasSession[] = [];
-
-          for (const lane of lanes) {
-            const slug = slugifySessionName(
-              lane.name,
-              runningSessions.map((item) => item.channelId)
-            );
-            if (!firstSlug) firstSlug = slug;
-            const hermesSessionId = createHermesSessionId(slug);
-            const spot = findOpenCanvasSpot(runningSessions);
-            const nextSession: CanvasSession = {
-              id: `session-${slug}-${Date.now().toString(36)}`,
-              channelId: slug,
-              hermesSessionId,
-              profile: studioProfile,
-              agentPersona: lane.persona,
-              name: lane.name,
-              topic: lane.topic,
-              shape: lane.shape,
-              tint: lane.tint,
-              xPct: spot.xPct,
-              yPct: spot.yPct,
-              mood: 'happy',
-              eyeStyle: lane.eyeStyle,
-              isCore: false,
-              origin: 'workspace',
-              autonomyMode: lane.autonomyMode,
-              scheduleLabel: lane.scheduleLabel,
-              sandboxEnv: lane.sandboxEnv,
-              workspaceDir: `~/hermes-dots/${slug}`,
-              skills: lane.skills,
-            };
-            dismissedChannelIdsRef.current.delete(slug);
-            syncedSessionsRef.current.add(slug);
-            runningSessions = [...runningSessions, nextSession];
-            createdSessions.push(nextSession);
-
-            if (hermesConnected) {
-              void createHermesSession({
-                channelId: slug,
-                name: slug,
-                sessionId: hermesSessionId,
-                topic: lane.topic,
-                persona: lane.persona,
-                profile: studioProfile,
-                skipWelcome: true,
-              }).catch(() => {});
-            }
+        if (result.handoffFocus !== undefined) {
+          const laneSession = stateRef.current.canvasSessions.find((item) => item.channelId === ch);
+          const laneEntries = stateRef.current.entries.filter((e) => e.channelId === ch);
+          const laneTasks = stateRef.current.tasks.filter((t) => t.channelId === ch);
+          const brief = buildCompactHandoffBrief({
+            channelName: laneSession?.name ?? ch,
+            topic: laneSession?.topic,
+            entries: laneEntries,
+            tasks: laneTasks,
+            focus: result.handoffFocus,
+          });
+          if (hermesConnected) {
+            await resetHermesSession(ch).catch(() => {});
           }
-
-          try {
-            localStorage.setItem(
-              CANVAS_DISMISSED_KEY,
-              JSON.stringify(Array.from(dismissedChannelIdsRef.current))
-            );
-          } catch {
-            // ignore
-          }
-
-          setHomeSessionDraft(false);
-          setCanvasSessions((prev) => [...prev, ...createdSessions]);
-          if (firstSlug) {
-            setActiveChannel(firstSlug);
-            appendEntry({
-              channelId: firstSlug,
-              role: 'system',
-              source: 'cli',
-              text: `${result.output}\nCreated lanes: ${createdSessions.map((c) => `#${c.channelId}`).join(', ')}. Switch to Sessions Canvas to coordinate in parallel, or run /game brief <concept> here to generate a playable vertical slice.`,
-            });
-          }
-          setPanelView('canvas');
-          setMood('happy');
+          setEntries((prev) => prev.filter((e) => e.channelId !== ch));
+          appendEntry({
+            channelId: ch,
+            role: 'system',
+            source: 'cli',
+            text: `Rotated #${ch} to a clean Hermes context window (~${brief.estimatedTokens} tokens handoff from ${brief.includedTurns} prior turns).`,
+          });
+          await sendDirectChannelPrompt(ch, brief.prompt, source, undefined, true);
           return;
         }
-        if (result.installGameSkill) {
-          void fetch('/api/hermes/game-skill/install', { method: 'POST' })
-            .then(async (res) => {
-              const body = (await res.json().catch(() => ({}))) as {
-                installed?: boolean;
-                installedPath?: string;
-                error?: string;
-              };
-              const msg =
-                res.ok && body.installed
-                  ? `Installed game-dev-studio skill at ${body.installedPath}. Hermes Agent will now follow vertical-slice, fixed-timestep, and inline Play preview best practices.`
-                  : `Failed to install game-dev-studio skill: ${body.error || `HTTP ${res.status}`}`;
-              appendEntry({
-                channelId: ch,
-                role: 'system',
-                source: 'cli',
-                text: msg,
+        if (result.resetSession) {
+          if (hermesConnected) {
+            await resetHermesSession(ch).catch(() => {});
+          }
+          setEntries((prev) => prev.filter((e) => e.channelId !== ch));
+          appendEntry({
+            channelId: ch,
+            role: 'system',
+            source: 'cli',
+            text: result.output,
+          });
+          setMood('neutral');
+          return;
+        }
+        if (result.steerInstruction) {
+          const activeTask = [...stateRef.current.tasks]
+            .reverse()
+            .find((t) => t.channelId === ch && (t.status === 'running' || t.status === 'paused'));
+          if (activeTask && hermesConnected) {
+            void hermesSteerTask(activeTask.id, result.steerInstruction)
+              .then(() => {
+                appendEntry({
+                  channelId: ch,
+                  role: 'system',
+                  source: 'cli',
+                  text: `Steered active run (${activeTask.title}): ${result.steerInstruction}`,
+                });
+              })
+              .catch((err: unknown) => {
+                appendEntry({
+                  channelId: ch,
+                  role: 'system',
+                  source: 'cli',
+                  text: `Steer failed: ${err instanceof Error ? err.message : String(err)}`,
+                });
               });
-            })
-            .catch(() => {
-              appendEntry({
-                channelId: ch,
-                role: 'system',
-                source: 'cli',
-                text: 'Unable to reach /api/hermes/game-skill/install on the local server.',
-              });
+          } else {
+            appendEntry({
+              channelId: ch,
+              role: 'system',
+              source: 'cli',
+              text: 'No active Hermes run on this lane to steer. Send a normal prompt to start a turn.',
             });
+          }
           return;
         }
         if (result.startNewSession) {
