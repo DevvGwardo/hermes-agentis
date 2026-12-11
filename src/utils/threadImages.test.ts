@@ -6,6 +6,7 @@ import {
   getGalleryLayout,
   parseStandaloneImageLine,
   resolveChatImageItem,
+  collectThreadMedia,
   withImageCacheBust,
 } from './threadImages';
 
@@ -101,4 +102,28 @@ test('getGalleryLayout maps image counts to clean grouped layouts', () => {
   assert.equal(getGalleryLayout(3), 'trio');
   assert.equal(getGalleryLayout(4), 'quad');
   assert.equal(getGalleryLayout(5), 'grid');
+});
+
+test('collectThreadMedia aggregates unique thread images in order with folder/host filter groups', () => {
+  const collection = collectThreadMedia([
+    { id: 'e1', role: 'user', text: 'Reference: `refs/palma.png`', timestamp: '10:01' },
+    { id: 'e2', role: 'activity', text: 'Ignored activity `refs/ignored.png`' },
+    {
+      id: 'e3',
+      role: 'hermes',
+      text: 'Rendered:\n![Nico](renders/nico.png)\n![City](renders/city.webp)\n![Dup](renders/nico.png)',
+      timestamp: '10:02',
+    },
+  ]);
+
+  assert.equal(collection.items.length, 3);
+  assert.deepEqual(
+    collection.items.map((i) => ({ index: i.index, filename: i.filename, group: i.group, role: i.role })),
+    [
+      { index: 1, filename: 'palma.png', group: 'refs', role: 'user' },
+      { index: 2, filename: 'nico.png', group: 'renders', role: 'hermes' },
+      { index: 3, filename: 'city.webp', group: 'renders', role: 'hermes' },
+    ]
+  );
+  assert.deepEqual(collection.groups, ['refs', 'renders']);
 });

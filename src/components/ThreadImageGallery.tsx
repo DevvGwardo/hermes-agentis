@@ -23,11 +23,16 @@ import {
 interface ThreadImageGalleryProps {
   images: ChatImageItem[];
   compact?: boolean;
+  onSelectImage?: (image: ChatImageItem) => void;
 }
 
 const MAX_VISIBLE_TILES = 6;
 
-export function ThreadImageGallery({ images, compact = false }: ThreadImageGalleryProps) {
+export function ThreadImageGallery({
+  images,
+  compact = false,
+  onSelectImage,
+}: ThreadImageGalleryProps) {
   const [failedKeys, setFailedKeys] = useState<Record<string, boolean>>({});
   const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -133,7 +138,13 @@ export function ThreadImageGallery({ images, compact = false }: ThreadImageGalle
               <button
                 type="button"
                 data-testid="thread-image-gallery-expand"
-                onClick={() => setLightboxIdx(0)}
+                onClick={() => {
+                  if (onSelectImage && images[0]) {
+                    onSelectImage(images[0]);
+                  } else {
+                    setLightboxIdx(0);
+                  }
+                }}
                 className="font-mono text-[10.5px] text-zinc-400 hover:text-white inline-flex items-center gap-1 transition-colors cursor-pointer"
               >
                 <Maximize2 className="w-2.5 h-2.5" />
@@ -174,7 +185,13 @@ export function ThreadImageGallery({ images, compact = false }: ThreadImageGalle
                 key={img.key}
                 type="button"
                 data-testid="thread-image-tile"
-                onClick={() => setLightboxIdx(idx)}
+                onClick={() => {
+                  if (onSelectImage) {
+                    onSelectImage(img);
+                  } else {
+                    setLightboxIdx(idx);
+                  }
+                }}
                 title={`${img.alt} (${img.rawSource})`}
                 className={`group/img relative w-full overflow-hidden rounded-lg border border-white/[0.08] bg-[#07090E] text-left focus:outline-none focus:border-[var(--ui-accent)] transition-colors cursor-pointer ${tileAspect}`}
               >
