@@ -1722,6 +1722,75 @@ async function createServer() {
   const app = express();
   app.use(express.json({ limit: "8mb" }));
 
+  const LOCAL_IMAGE_MIME: Record<string, string> = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".svg": "image/svg+xml",
+    ".avif": "image/avif",
+    ".bmp": "image/bmp",
+    ".ico": "image/x-icon",
+  };
+  const MAX_LOCAL_IMAGE_BYTES = 25 * 1024 * 1024;
+
+  app.get("/api/hermes/local-image", (req, res) => {
+    const rawParam = typeof req.query.path === "string" ? req.query.path.trim() : "";
+    if (!rawParam || rawParam.includes("\0")) {
+      res.status(400).json({ error: "Missing or invalid image path" });
+      return;
+    }
+
+    let normalized = rawParam.replace(/^file:\/\//i, "");
+    if (/^\/[a-zA-Z]:[\\/]/.test(normalized)) {
+      normalized = normalized.slice(1);
+    }
+    if (normalized.startsWith("~/") || normalized === "~") {
+      normalized = path.join(os.homedir(), normalized.slice(2));
+    }
+
+    const ext = path.extname(normalized).toLowerCase();
+    const mime = LOCAL_IMAGE_MIME[ext];
+    if (!mime) {
+      res.status(403).json({ error: "Unsupported file type; only image previews are allowed" });
+      return;
+    }
+
+    const candidates = path.isAbsolute(normalized)
+      ? [path.resolve(normalized)]
+      : [
+          path.resolve(process.cwd(), normalized),
+          path.resolve(os.homedir(), ".hermes", normalized),
+        ];
+
+    let resolvedPath: string | null = null;
+    for (const candidate of candidates) {
+      try {
+        const st = fs.statSync(candidate);
+        if (st.isFile() && st.size <= MAX_LOCAL_IMAGE_BYTES) {
+          resolvedPath = candidate;
+          break;
+        }
+      } catch {
+        // try next candidate
+      }
+    }
+
+    if (!resolvedPath) {
+      res.status(404).json({ error: "Image file not found" });
+      return;
+    }
+
+    res.setHeader("Content-Type", mime);
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Cache-Control", "private, max-age=60");
+    if (ext === ".svg") {
+      res.setHeader("Content-Security-Policy", "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'");
+    }
+    res.sendFile(resolvedPath);
+  });
+
   app.get("/api/health", (_req, res) => {
     const cfg = getGatewayConfig();
     const hasDeepgramKey = Boolean(getConfiguredDeepgramKey());
