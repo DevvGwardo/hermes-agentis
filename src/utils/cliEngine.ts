@@ -18,7 +18,6 @@ import {
   parseNaturalUiIntent,
   type UiCustomizationPatch,
 } from './uiCustomization';
-import { buildGameKickoffPrompt, buildGamePlaytestPrompt } from './gameStudio';
 
 export interface CliContext {
   activeChannel: ChannelId;
@@ -66,8 +65,9 @@ export type CliExecutionResult =
       setShader?: 'solid' | 'wire' | 'depth' | 'holo' | 'norm';
       setDitherStyle?: 'braille';
       uiPatch?: UiCustomizationPatch;
-      spawnGameStudio?: string;
-      installGameSkill?: boolean;
+      handoffFocus?: string;
+      resetSession?: boolean;
+      steerInstruction?: string;
     }
   | {
       type: 'chat';
@@ -77,7 +77,9 @@ export type CliExecutionResult =
 export const AVAILABLE_COMMANDS = [
   '/help',
   '/new',
-  '/game',
+  '/handoff',
+  '/reset',
+  '/steer',
   '/profiles',
   '/profile',
   '/brief',
@@ -190,51 +192,45 @@ export function executeCliInput(rawInput: string, ctx: CliContext): CliExecution
       };
     }
 
-    case '/game': {
-      const sub = (args[0] ?? '').toLowerCase();
-      const rest = args.slice(1).join(' ').trim();
-      if (sub === 'studio' || sub === 'squad' || sub === 'team') {
-        const title = rest || 'Untitled Game';
+    case '/handoff': {
+      const focus = args.join(' ').trim();
+      return {
+        type: 'handled',
+        output: focus
+          ? `Compacting #${ctx.activeChannel} into a lean handoff brief and rotating to a fresh Hermes context (focus: ${focus})...`
+          : `Compacting #${ctx.activeChannel} into a lean handoff brief and rotating to a fresh Hermes context...`,
+        mood: 'focused',
+        spokenText: '',
+        handoffFocus: focus,
+      };
+    }
+
+    case '/reset': {
+      return {
+        type: 'handled',
+        output: `Rotating #${ctx.activeChannel} to a fresh Hermes Agent session (context window cleared).`,
+        mood: 'neutral',
+        spokenText: '',
+        resetSession: true,
+      };
+    }
+
+    case '/steer': {
+      const instruction = args.join(' ').trim();
+      if (!instruction) {
         return {
           type: 'handled',
-          output: `Spawning 4-lane Game Dev Studio for "${title}" (Architect · Gameplay · Art & SFX · QA)...`,
-          mood: 'happy',
-          spokenText: `Launching your four-lane Game Dev Studio for ${title}.`,
-          spawnGameStudio: title,
-        };
-      }
-      if (sub === 'brief' || sub === 'proto' || sub === 'prototype' || sub === 'new') {
-        return {
-          type: 'chat',
-          prompt: buildGameKickoffPrompt(rest),
-        };
-      }
-      if (sub === 'playtest' || sub === 'qa' || sub === 'feel') {
-        return {
-          type: 'chat',
-          prompt: buildGamePlaytestPrompt(rest),
-        };
-      }
-      if (sub === 'skill' || sub === 'install-skill') {
-        return {
-          type: 'handled',
-          output: 'Installing bundled game-dev-studio SKILL.md into ~/.hermes/skills/gamedev/...',
+          output: 'Usage: /steer <instruction> — nudges the active Hermes run mid-flight.',
           mood: 'focused',
-          spokenText: 'Installing the Game Dev Studio skill into your local Hermes skills directory.',
-          installGameSkill: true,
+          spokenText: '',
         };
       }
       return {
         type: 'handled',
-        output: [
-          'VOXCELL GAME DEV STUDIO',
-          '  /game studio <title>      Spawn 4 parallel lanes (Architect, Gameplay, Art & SFX, QA)',
-          '  /game brief <concept>     Generate GDD + playable HTML5 Canvas prototype (click Play inline)',
-          '  /game playtest [notes]    Run a structured game-feel, collision & 60fps audit',
-          '  /game skill               Install bundled game-dev-studio/SKILL.md into ~/.hermes/skills',
-        ].join('\n'),
+        output: `Steering active run on #${ctx.activeChannel}: ${instruction}`,
         mood: 'focused',
-        spokenText: 'Game Dev Studio commands ready. Use /game studio, /game brief, /game playtest, or /game skill.',
+        spokenText: '',
+        steerInstruction: instruction,
       };
     }
 

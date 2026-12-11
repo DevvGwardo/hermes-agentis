@@ -1,10 +1,10 @@
 import { Fragment, useMemo, useState, type ReactNode } from 'react';
 import { Check, Copy, Download, Maximize2, Minimize2, Play, RotateCcw, Square } from 'lucide-react';
 import {
-  buildPlayableHtmlDocument,
-  detectPlayableCodeBlock,
-  inferDownloadFilename,
-} from '../utils/gamePreview';
+  buildPreviewHtmlDocument,
+  detectPreviewableArtifact,
+  inferArtifactFilename,
+} from '../utils/artifactPreview';
 import {
   hasRichMarkdownSyntax,
   parseThreadMarkdown,
@@ -119,12 +119,12 @@ function CodeBlockCard({
   const [expanded, setExpanded] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
 
-  const playableInfo = useMemo(() => detectPlayableCodeBlock(language, code), [language, code]);
+  const playableInfo = useMemo(() => detectPreviewableArtifact(language, code), [language, code]);
   const previewDoc = useMemo(
-    () => (playing && playableInfo.playable ? buildPlayableHtmlDocument(language, code) : ''),
+    () => (playing && playableInfo.playable ? buildPreviewHtmlDocument(language, code) : ''),
     [playing, playableInfo.playable, language, code]
   );
-  const downloadName = useMemo(() => inferDownloadFilename(language, code), [language, code]);
+  const downloadName = useMemo(() => inferArtifactFilename(language, code), [language, code]);
 
   const handleCopy = () => {
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -169,7 +169,7 @@ function CodeBlockCard({
               <button
                 type="button"
                 onClick={() => setPlaying((p) => !p)}
-                aria-label={playing ? 'Stop live game preview' : 'Play live game preview'}
+                aria-label={playing ? 'Stop live preview' : 'Run live preview'}
                 className={`ui-tactile inline-flex items-center gap-1 font-mono text-[10.5px] px-2 py-0.5 rounded-md border transition-colors cursor-pointer ${
                   playing
                     ? 'border-rose-400/35 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25'
@@ -184,7 +184,7 @@ function CodeBlockCard({
                 ) : (
                   <>
                     <Play className="w-2.5 h-2.5 fill-current" />
-                    <span>Play</span>
+                    <span>Preview</span>
                   </>
                 )}
               </button>
@@ -193,7 +193,7 @@ function CodeBlockCard({
                   <button
                     type="button"
                     onClick={() => setReloadNonce((n) => n + 1)}
-                    aria-label="Restart game preview"
+                    aria-label="Reload preview"
                     className="ui-tactile inline-flex items-center gap-1 font-mono text-[10.5px] text-zinc-400 hover:text-white transition-colors cursor-pointer"
                   >
                     <RotateCcw className="w-3 h-3" />
@@ -201,7 +201,7 @@ function CodeBlockCard({
                   <button
                     type="button"
                     onClick={() => setExpanded((e) => !e)}
-                    aria-label={expanded ? 'Compact game stage' : 'Expand game stage'}
+                    aria-label={expanded ? 'Compact preview' : 'Expand preview'}
                     className="ui-tactile inline-flex items-center gap-1 font-mono text-[10.5px] text-zinc-400 hover:text-white transition-colors cursor-pointer"
                   >
                     {expanded ? <Minimize2 className="w-3 h-3" /> : <Maximize2 className="w-3 h-3" />}
@@ -242,12 +242,12 @@ function CodeBlockCard({
       </div>
       {playing && playableInfo.playable && (
         <div
-          data-testid="thread-game-preview"
+          data-testid="thread-artifact-preview"
           className="border-b border-white/[0.08] bg-[#07090D]"
         >
           <iframe
             key={reloadNonce}
-            title={playableInfo.label || 'Game Preview'}
+            title={playableInfo.label || 'Live Preview'}
             sandbox="allow-scripts"
             srcDoc={previewDoc}
             className={`w-full block border-0 transition-[height] duration-200 ${
