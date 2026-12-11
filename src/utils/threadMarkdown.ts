@@ -1,3 +1,9 @@
+import {
+  hasMessageImageReferences,
+  parseStandaloneImageLine,
+  type ChatImageItem,
+} from './threadImages';
+
 export type InlineToken =
   | { type: 'text'; text: string }
   | { type: 'code'; text: string }
@@ -13,6 +19,7 @@ export type MarkdownBlock =
   | { type: 'ol'; start: number; items: InlineToken[][] }
   | { type: 'blockquote'; lines: InlineToken[][] }
   | { type: 'hr' }
+  | { type: 'image-group'; images: ChatImageItem[] }
   | { type: 'paragraph'; lines: InlineToken[][] };
 
 const SAFE_LINK_RE = /^https?:\/\/[^\s<>()]+$/i;
@@ -104,7 +111,8 @@ function isBlockBoundary(line: string): boolean {
     HR_RE.test(trimmed) ||
     UL_RE.test(line) ||
     OL_RE.test(line) ||
-    QUOTE_RE.test(line)
+    QUOTE_RE.test(line) ||
+    parseStandaloneImageLine(line) !== null
   );
 }
 
@@ -151,6 +159,29 @@ export function parseThreadMarkdown(raw: string): MarkdownBlock[] {
     if (HR_RE.test(trimmed)) {
       blocks.push({ type: 'hr' });
       i += 1;
+      continue;
+    }
+
+    const firstStandaloneImg = parseStandaloneImageLine(line);
+    if (firstStandaloneImg) {
+      const grouped: ChatImageItem[] = [firstStandaloneImg];
+      const seenKeys = new Set<string>([firstStandaloneImg.key]);
+      i += 1;
+      while (i < lines.length) {
+        let lookahead = i;
+        while (lookahead < lines.length && !lines[lookahead].trim()) {
+          lookahead += 1;
+        }
+        if (lookahead >= lines.length) break;
+        const nextImg = parseStandaloneImageLine(lines[lookahead]);
+        if (!nextImg) break;
+        if (!seenKeys.has(nextImg.key)) {
+          seenKeys.add(nextImg.key);
+          grouped.push(nextImg);
+        }
+        i = lookahead + 1;
+      }
+      blocks.push({ type: 'image-group', images: grouped });
       continue;
     }
 
@@ -229,5 +260,6 @@ const RICH_SYNTAX_RE =
 export function hasRichMarkdownSyntax(text: string): boolean {
   if (!text) return false;
   if (text.includes('\n\n')) return true;
+  if (hasMessageImageReferences(text)) return true;
   return RICH_SYNTAX_RE.test(text);
 }

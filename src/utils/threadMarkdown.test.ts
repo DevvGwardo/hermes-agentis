@@ -75,3 +75,32 @@ test('hasRichMarkdownSyntax distinguishes simple prose from structured replies',
   assert.equal(hasRichMarkdownSyntax('- PR #395 ready'), true);
   assert.equal(hasRichMarkdownSyntax('Run `npm test` now'), true);
 });
+
+test('parseThreadMarkdown groups consecutive markdown images and MEDIA lines into one image-group block', () => {
+  const md = [
+    'Here are the renders:',
+    '![Hero](assets/hero.png)',
+    '',
+    '![Boss](assets/boss.webp)',
+    'MEDIA:/tmp/stage_01.png',
+    'Let me know which palette you prefer.',
+  ].join('\n');
+
+  assert.equal(hasRichMarkdownSyntax(md), true);
+  assert.equal(hasRichMarkdownSyntax('Saved preview to assets/hero.png'), true);
+
+  const blocks = parseThreadMarkdown(md);
+  assert.deepEqual(
+    blocks.map((b) => b.type),
+    ['paragraph', 'image-group', 'paragraph']
+  );
+  const group = blocks[1];
+  assert.equal(group.type, 'image-group');
+  if (group.type === 'image-group') {
+    assert.equal(group.images.length, 3);
+    assert.deepEqual(
+      group.images.map((i) => i.filename),
+      ['hero.png', 'boss.webp', 'stage_01.png']
+    );
+  }
+});

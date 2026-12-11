@@ -565,7 +565,18 @@ export function mapGatewaySessionMessages(
           if (part && typeof part === 'object') {
             const p = part as Record<string, unknown>;
             if (typeof p.text === 'string') return p.text;
-            if (p.type === 'input_image' || p.type === 'image_url') return '[image]';
+            if (p.type === 'input_image' || p.type === 'image_url') {
+              const rawImg = p.image_url;
+              const imgUrl =
+                typeof rawImg === 'string'
+                  ? rawImg
+                  : rawImg && typeof rawImg === 'object' && typeof (rawImg as Record<string, unknown>).url === 'string'
+                  ? String((rawImg as Record<string, unknown>).url)
+                  : typeof p.url === 'string'
+                  ? p.url
+                  : '';
+              return imgUrl.trim() ? `![image](${imgUrl.trim()})` : '[image]';
+            }
           }
           return '';
         })

@@ -102,6 +102,8 @@ import { formatCompactTokens } from '../utils/modelContextEngine';
 import { MobileWorkspaceBar } from './MobileWorkspaceBar';
 import { SlashCommandPalette } from './SlashCommandPalette';
 import { ThreadMessageContent, renderHighlightedText } from './ThreadMessageContent';
+import { ThreadImageGallery } from './ThreadImageGallery';
+import { extractMessageImages } from '../utils/threadImages';
 import { ThreadTaskBanner } from './ThreadTaskBanner';
 import { ThreadTraceTree } from './ThreadTraceTree';
 import { ThreadTurnMinimap } from './ThreadTurnMinimap';
@@ -2883,6 +2885,7 @@ export function VoiceWorkspacePane({
                       const activeHighlightQuery = threadSearchOpen ? threadSearchQuery : '';
 
                       if (isUser) {
+                        const userImages = isCommandTurn ? [] : extractMessageImages(entry.text);
                         return (
                           <div
                             key={entry.id}
@@ -2906,9 +2909,14 @@ export function VoiceWorkspacePane({
                                   </span>
                                 </div>
                               ) : (
-                                <p className="whitespace-pre-wrap break-words">
-                                  {renderHighlightedText(entry.text, activeHighlightQuery)}
-                                </p>
+                                <>
+                                  <p className="whitespace-pre-wrap break-words">
+                                    {renderHighlightedText(entry.text, activeHighlightQuery)}
+                                  </p>
+                                  {userImages.length > 0 && (
+                                    <ThreadImageGallery images={userImages} compact />
+                                  )}
+                                </>
                               )}
                             </div>
 

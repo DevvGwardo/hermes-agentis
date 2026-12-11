@@ -10,7 +10,9 @@ import {
   parseThreadMarkdown,
   type InlineToken,
 } from '../utils/threadMarkdown';
+import { extractMessageImages } from '../utils/threadImages';
 import { DecodedText } from './DecodedText';
+import { ThreadImageGallery } from './ThreadImageGallery';
 
 interface ThreadMessageContentProps {
   text: string;
@@ -289,6 +291,13 @@ export function ThreadMessageContent({
   }
 
   const blocks = parseThreadMarkdown(text);
+  const inlineImageKeys = new Set<string>();
+  for (const b of blocks) {
+    if (b.type === 'image-group') {
+      for (const img of b.images) inlineImageKeys.add(img.key);
+    }
+  }
+  const trailingImages = extractMessageImages(text, inlineImageKeys);
 
   return (
     <div
@@ -323,6 +332,10 @@ export function ThreadMessageContent({
 
         if (block.type === 'hr') {
           return <hr key={bIdx} className="border-white/[0.08] my-2" />;
+        }
+
+        if (block.type === 'image-group') {
+          return <ThreadImageGallery key={bIdx} images={block.images} />;
         }
 
         if (block.type === 'blockquote') {
@@ -377,6 +390,7 @@ export function ThreadMessageContent({
           </p>
         );
       })}
+      {trailingImages.length > 0 && <ThreadImageGallery images={trailingImages} />}
     </div>
   );
 }
