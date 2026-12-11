@@ -30,6 +30,7 @@ import {
   Home,
   MessageSquare,
   Activity,
+  Image as ImageIcon,
   ImagePlus,
 } from 'lucide-react';
 import type {
@@ -104,7 +105,13 @@ import { MobileWorkspaceBar } from './MobileWorkspaceBar';
 import { SlashCommandPalette } from './SlashCommandPalette';
 import { ThreadMessageContent, renderHighlightedText } from './ThreadMessageContent';
 import { ThreadImageGallery } from './ThreadImageGallery';
-import { extractMessageImages, formatAttachedImageMarkdown } from '../utils/threadImages';
+import { ThreadMediaSidebar } from './ThreadMediaSidebar';
+import {
+  collectThreadMedia,
+  extractMessageImages,
+  formatAttachedImageMarkdown,
+  type ChatImageItem,
+} from '../utils/threadImages';
 import { ThreadTaskBanner } from './ThreadTaskBanner';
 import { ThreadTraceTree } from './ThreadTraceTree';
 import { ThreadTurnMinimap } from './ThreadTurnMinimap';
@@ -298,6 +305,8 @@ export function VoiceWorkspacePane({
   const [slashSelectedIndex, setSlashSelectedIndex] = useState(0);
   const [hermesInspectorOpen, setHermesInspectorOpen] = useState(false);
   const [contextMonitorOpen, setContextMonitorOpen] = useState(false);
+  const [mediaSidebarOpen, setMediaSidebarOpen] = useState(false);
+  const [selectedMediaKey, setSelectedMediaKey] = useState<string | null>(null);
   const [dismissedPressureByChannel, setDismissedPressureByChannel] = useState<Record<string, ContextPressureLevel>>({});
   const [compactThreadHeader, setCompactThreadHeader] = useState(false);
   const [threadMoreMenuOpen, setThreadMoreMenuOpen] = useState(false);
@@ -435,6 +444,9 @@ export function VoiceWorkspacePane({
   const toggleThreadTasksOpen = () => {
     const current = threadTasksOpen;
     const nextOpen = !current;
+    if (nextOpen) {
+      setMediaSidebarOpen(false);
+    }
     setThreadTasksOverrideByChannel((prev) => ({
       ...prev,
       [activeChannel]: nextOpen,
@@ -472,6 +484,42 @@ export function VoiceWorkspacePane({
     () => entries.filter((e) => e.channelId === activeChannel),
     [entries, activeChannel]
   );
+
+  const threadMedia = useMemo(() => collectThreadMedia(scopedEntries), [scopedEntries]);
+
+  useEffect(() => {
+    setSelectedMediaKey(null);
+    setMediaSidebarOpen(false);
+  }, [activeChannel]);
+
+  useEffect(() => {
+    if (threadMedia.items.length === 0 && mediaSidebarOpen) {
+      setMediaSidebarOpen(false);
+    }
+  }, [threadMedia.items.length, mediaSidebarOpen]);
+
+  const openMediaStageForImage = (img: ChatImageItem) => {
+    setSelectedMediaKey(img.key);
+    setMediaSidebarOpen(true);
+    if (threadTasksOpen) {
+      hideThreadTasks();
+    }
+  };
+
+  const toggleMediaSidebar = () => {
+    setMediaSidebarOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        if (!selectedMediaKey && threadMedia.items.length > 0) {
+          setSelectedMediaKey(threadMedia.items[threadMedia.items.length - 1].key);
+        }
+        if (threadTasksOpen) {
+          hideThreadTasks();
+        }
+      }
+      return next;
+    });
+  };
 
   const modelContext = useModelContextInfo({
     activeModelId: gatewayStatus?.activeModel,
@@ -2519,6 +2567,26 @@ export function VoiceWorkspacePane({
                     </div>
 
                     <div className="flex items-center gap-2.5 shrink-0 text-[11px] text-zinc-400">
+                      {threadMedia.items.length > 0 && (
+                        <button
+                          type="button"
+                          data-testid="thread-media-toggle"
+                          aria-pressed={mediaSidebarOpen}
+                          onClick={toggleMediaSidebar}
+                          title="Open right-side media stage"
+                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border transition-colors cursor-pointer ${
+                            mediaSidebarOpen
+                              ? 'border-[rgba(var(--ui-accent-rgb),0.55)] bg-[rgba(var(--ui-accent-rgb),0.16)] text-white'
+                              : 'border-white/10 bg-white/[0.03] text-zinc-300 hover:text-white hover:border-white/20'
+                          }`}
+                        >
+                          <ImageIcon className="w-3 h-3 text-[var(--ui-accent-soft)]" />
+                          <span>Media</span>
+                          <span className="font-mono text-[10px] text-zinc-400 tabular-nums">
+                            {threadMedia.items.length}
+                          </span>
+                        </button>
+                      )}
                       <ThreadTaskBanner
                         variant="thread-trigger"
                         sidebarMode={isDesktopLg}
@@ -3070,7 +3138,11 @@ export function VoiceWorkspacePane({
                                     {renderHighlightedText(entry.text, activeHighlightQuery)}
                                   </p>
                                   {userImages.length > 0 && (
-                                    <ThreadImageGallery images={userImages} compact />
+                                    <ThreadImageGallery
+                                      images={userImages}
+                                      compact
+                                      onSelectImage={openMediaStageForImage}
+                                    />
                                   )}
                                 </>
                               )}
@@ -3156,6 +3228,7 @@ export function VoiceWorkspacePane({
                             animateDecode={!entry.id.startsWith('init-') && !entry.streaming}
                             isErrorDiagnostic={isErrorDiagnostic}
                             highlightQuery={activeHighlightQuery}
+                            onSelectImage={openMediaStageForImage}
                           />
                           {isErrorDiagnostic && (
                             <div className="flex flex-wrap items-center gap-2 pt-0.5">
@@ -3359,8 +3432,34 @@ export function VoiceWorkspacePane({
             {isThreadSplitLayout && composerDock}
           </div>
 
+          {/* Dedicated Right Media Stage (Split on wide desktop, Overlay drawer on narrower viewports) */}
+          {mediaSidebarOpen && threadMedia.items.length > 0 && (
+            <ThreadMediaSidebar
+              items={threadMedia.items}
+              groups={threadMedia.groups}
+              selectedKey={selectedMediaKey}
+              overlayMode={!isDesktopLg || threadTasksDockMode === 'overlay'}
+              onSelectKey={(key) => setSelectedMediaKey(key)}
+              onClose={() => setMediaSidebarOpen(false)}
+              onJumpToEntry={(entryId) => {
+                const el = entryDomRefs.current.get(entryId);
+                if (el) {
+                  el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                  setHighlightedTurnId(entryId);
+                  if (jumpHighlightTimerRef.current) {
+                    window.clearTimeout(jumpHighlightTimerRef.current);
+                  }
+                  jumpHighlightTimerRef.current = window.setTimeout(
+                    () => setHighlightedTurnId(null),
+                    1400
+                  );
+                }
+              }}
+            />
+          )}
+
           {/* Dedicated Right Tasks Sidebar (Split on >=900px stage, Overlay drawer on narrower desktop stages) */}
-          {showDesktopThreadSidebar && (
+          {showDesktopThreadSidebar && !mediaSidebarOpen && (
             <ThreadTaskBanner
               variant="thread-sidebar"
               overlayMode={threadTasksDockMode === 'overlay'}

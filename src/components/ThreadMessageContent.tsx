@@ -10,7 +10,7 @@ import {
   parseThreadMarkdown,
   type InlineToken,
 } from '../utils/threadMarkdown';
-import { extractMessageImages } from '../utils/threadImages';
+import { extractMessageImages, type ChatImageItem } from '../utils/threadImages';
 import { DecodedText } from './DecodedText';
 import { ThreadImageGallery } from './ThreadImageGallery';
 
@@ -19,6 +19,7 @@ interface ThreadMessageContentProps {
   animateDecode?: boolean;
   isErrorDiagnostic?: boolean;
   highlightQuery?: string;
+  onSelectImage?: (image: ChatImageItem) => void;
 }
 
 export function renderHighlightedText(text: string, query: string): ReactNode {
@@ -270,6 +271,7 @@ export function ThreadMessageContent({
   animateDecode = false,
   isErrorDiagnostic = false,
   highlightQuery = '',
+  onSelectImage,
 }: ThreadMessageContentProps) {
   const cleanQuery = highlightQuery.trim();
   const useStructured = !isErrorDiagnostic && (hasRichMarkdownSyntax(text) || cleanQuery.length > 0);
@@ -335,7 +337,7 @@ export function ThreadMessageContent({
         }
 
         if (block.type === 'image-group') {
-          return <ThreadImageGallery key={bIdx} images={block.images} />;
+          return <ThreadImageGallery key={bIdx} images={block.images} onSelectImage={onSelectImage} />;
         }
 
         if (block.type === 'blockquote') {
@@ -390,7 +392,7 @@ export function ThreadMessageContent({
           </p>
         );
       })}
-      {trailingImages.length > 0 && <ThreadImageGallery images={trailingImages} />}
+      {trailingImages.length > 0 && <ThreadImageGallery images={trailingImages} onSelectImage={onSelectImage} />}
     </div>
   );
 }
