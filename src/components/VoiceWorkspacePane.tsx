@@ -97,6 +97,7 @@ import { DecodedText } from './DecodedText';
 import { InlineHermesPopover } from './InlineHermesPopover';
 import { JevRecallMonitor } from './JevRecallMonitor';
 import { useModelContextInfo } from '../hooks/useModelContextInfo';
+import { evaluateContextPressure, type ContextPressureLevel } from '../utils/metaHarness';
 import { formatCompactTokens } from '../utils/modelContextEngine';
 import { MobileWorkspaceBar } from './MobileWorkspaceBar';
 import { SlashCommandPalette } from './SlashCommandPalette';
@@ -288,6 +289,7 @@ export function VoiceWorkspacePane({
   const [slashSelectedIndex, setSlashSelectedIndex] = useState(0);
   const [hermesInspectorOpen, setHermesInspectorOpen] = useState(false);
   const [contextMonitorOpen, setContextMonitorOpen] = useState(false);
+  const [dismissedPressureByChannel, setDismissedPressureByChannel] = useState<Record<string, ContextPressureLevel>>({});
   const [compactThreadHeader, setCompactThreadHeader] = useState(false);
   const [threadMoreMenuOpen, setThreadMoreMenuOpen] = useState(false);
   const [threadSearchOpen, setThreadSearchOpen] = useState(false);
@@ -471,6 +473,29 @@ export function VoiceWorkspacePane({
     skillsCount: skills?.length ?? gatewayStatus?.skillsCount ?? 0,
     toolsetsCount: toolsets?.length ?? gatewayStatus?.toolsets?.length ?? 0,
   });
+
+  const contextPressure = useMemo(
+    () => evaluateContextPressure(modelContext.usage),
+    [modelContext.usage]
+  );
+
+  useEffect(() => {
+    if (contextPressure.level === 'none') {
+      setDismissedPressureByChannel((prev) => {
+        if (!prev[activeChannel]) return prev;
+        const next = { ...prev };
+        delete next[activeChannel];
+        return next;
+      });
+    }
+  }, [activeChannel, contextPressure.level]);
+
+  const dismissedPressureLevel = dismissedPressureByChannel[activeChannel];
+  const showContextPressureBanner =
+    panelView === 'voice' &&
+    contextPressure.shouldSuggestHandoff &&
+    dismissedPressureLevel !== contextPressure.level &&
+    !(dismissedPressureLevel === 'critical' && contextPressure.level === 'warn');
 
   useEffect(() => {
     if (uiConfig.showJevRecall) {
@@ -1135,6 +1160,80 @@ export function VoiceWorkspacePane({
           }}
         />
 
+        {showContextPressureBanner && (
+          <div
+            data-testid="context-pressure-banner"
+            role="status"
+            className={`lg:max-w-[740px] lg:mx-auto w-full mb-2 px-3 py-2 rounded-xl border flex flex-wrap items-center justify-between gap-2 text-xs backdrop-blur-md ${
+              contextPressure.level === 'critical'
+                ? 'border-rose-400/35 bg-rose-500/[0.10] text-rose-100'
+                : 'border-amber-400/30 bg-amber-500/[0.08] text-amber-100'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              <span
+                aria-hidden="true"
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  contextPressure.level === 'critical'
+                    ? 'bg-rose-400 motion-safe:animate-pulse motion-safe-only'
+                    : 'bg-amber-300'
+                }`}
+              />
+              <div className="min-w-0">
+                <div className="font-medium truncate">{contextPressure.headline}</div>
+                <div className="hidden sm:block font-mono text-[10.5px] text-zinc-300/85 truncate">
+                  {contextPressure.detail}
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                data-testid="context-pressure-handoff-btn"
+                disabled={activeIsThinking}
+                onClick={() => {
+                  setDismissedPressureByChannel((prev) => ({
+                    ...prev,
+                    [activeChannel]: contextPressure.level,
+                  }));
+                  onSubmitInput('/handoff', 'cli');
+                }}
+                className="ui-accent-btn h-7 px-2.5 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 hover:opacity-90 transition-opacity disabled:opacity-45 cursor-pointer"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Handoff</span>
+              </button>
+              <button
+                type="button"
+                data-testid="context-pressure-inspect-btn"
+                onClick={() => {
+                  setContextMonitorOpen(true);
+                  if (uiConfig.showJevRecall && onToggleJevRecall) {
+                    onToggleJevRecall();
+                  }
+                }}
+                className="h-7 px-2 rounded-lg border border-white/14 bg-white/[0.05] hover:bg-white/[0.1] text-[11px] text-zinc-200 hover:text-white transition-colors cursor-pointer"
+              >
+                Inspect
+              </button>
+              <button
+                type="button"
+                data-testid="context-pressure-dismiss-btn"
+                aria-label="Dismiss context pressure notice"
+                onClick={() =>
+                  setDismissedPressureByChannel((prev) => ({
+                    ...prev,
+                    [activeChannel]: contextPressure.level,
+                  }))
+                }
+                className="w-7 h-7 rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.08] inline-flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+
         <form
           onSubmit={handleSubmit}
           className={`lg:max-w-[740px] lg:mx-auto w-full flex flex-col lg:flex-row lg:items-end gap-1.5 lg:gap-2 rounded-[22px] lg:rounded-xl border px-3 py-2.5 lg:px-3 lg:py-2 transition-colors duration-150 ${
@@ -1462,6 +1561,14 @@ export function VoiceWorkspacePane({
             onSelectModel={modelContext.setSelectedModelId}
             onRefresh={() => void modelContext.refresh(true)}
             onClose={() => setContextMonitorOpen(false)}
+            onHandoffSession={
+              scopedEntries.length > 0
+                ? () => {
+                    setContextMonitorOpen(false);
+                    onSubmitInput('/handoff', 'cli');
+                  }
+                : undefined
+            }
             onStartNewSession={
               onStartNewSession
                 ? () => {
@@ -2226,7 +2333,26 @@ export function VoiceWorkspacePane({
                           >
                             <span className="truncate">{modelContext.usage.model.displayName}</span>
                             <span aria-hidden="true" className="text-zinc-600">·</span>
-                            <span className="tabular-nums text-zinc-300">
+                            {contextPressure.shouldSuggestHandoff && (
+                              <span
+                                aria-hidden="true"
+                                data-testid="thread-context-pressure-dot"
+                                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                  contextPressure.level === 'critical'
+                                    ? 'bg-rose-400 motion-safe:animate-pulse motion-safe-only'
+                                    : 'bg-amber-300'
+                                }`}
+                              />
+                            )}
+                            <span
+                              className={`tabular-nums ${
+                                contextPressure.level === 'critical'
+                                  ? 'text-rose-300 font-semibold'
+                                  : contextPressure.level === 'warn'
+                                  ? 'text-amber-300 font-medium'
+                                  : 'text-zinc-300'
+                              }`}
+                            >
                               {modelContext.usage.usedPct.toFixed(1)}% / {formatCompactTokens(modelContext.usage.contextWindow)}
                             </span>
                           </button>
