@@ -296,3 +296,82 @@ export function getGalleryLayout(count: number): ImageGalleryLayout {
   if (count === 4) return 'quad';
   return 'grid';
 }
+
+export interface ThreadMediaItem extends ChatImageItem {
+  /** 1-based ordinal across the active thread (#01, #02, ...). */
+  index: number;
+  /** ID of the thread entry that introduced this image. */
+  entryId: string;
+  /** Author role ('hermes' | 'user'). */
+  role: 'hermes' | 'user';
+  /** Optional display timestamp from the thread entry. */
+  timestamp?: string;
+  /** Auto-derived folder or host bucket used for gallery filter pills. */
+  group: string;
+}
+
+export interface ThreadMediaCollection {
+  items: ThreadMediaItem[];
+  groups: string[];
+}
+
+export function inferMediaGroup(item: ChatImageItem): string {
+  if (item.rawSource.startsWith('data:image/')) return 'inline';
+  if (!item.isLocalFile) {
+    try {
+      const u = new URL(item.rawSource);
+      return u.hostname.replace(/^www\./i, '') || 'web';
+    } catch {
+      return 'web';
+    }
+  }
+  const normalized = item.rawSource.replace(/\\/g, '/');
+  const parts = normalized.split('/').filter(Boolean);
+  if (parts.length >= 2) {
+    const parent = parts[parts.length - 2];
+    if (parent && parent !== '.' && parent !== '..' && !/^[a-zA-Z]:$/.test(parent)) {
+      return parent;
+    }
+  }
+  return 'local';
+}
+
+/**
+ * Collects all deduplicated images across a thread's user and Hermes entries in
+ * chronological order for the right-side Media Stage panel.
+ */
+export function collectThreadMedia(
+  entries: ReadonlyArray<{
+    id: string;
+    role: string;
+    text: string;
+    timestamp?: string;
+  }>
+): ThreadMediaCollection {
+  const items: ThreadMediaItem[] = [];
+  const seen = new Set<string>();
+  const groupSet = new Set<string>();
+
+  for (const entry of entries) {
+    if (entry.role !== 'hermes' && entry.role !== 'user') continue;
+    const found = extractMessageImages(entry.text, seen);
+    for (const img of found) {
+      seen.add(img.key);
+      const group = inferMediaGroup(img);
+      groupSet.add(group);
+      items.push({
+        ...img,
+        index: items.length + 1,
+        entryId: entry.id,
+        role: entry.role === 'user' ? 'user' : 'hermes',
+        timestamp: entry.timestamp,
+        group,
+      });
+    }
+  }
+
+  return {
+    items,
+    groups: Array.from(groupSet),
+  };
+}
