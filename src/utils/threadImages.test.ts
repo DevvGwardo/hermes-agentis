@@ -2,9 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   extractMessageImages,
+  formatAttachedImageMarkdown,
   getGalleryLayout,
   parseStandaloneImageLine,
   resolveChatImageItem,
+  withImageCacheBust,
 } from './threadImages';
 
 test('resolveChatImageItem resolves remote URLs, data URIs, and local file paths safely', () => {
@@ -36,24 +38,30 @@ test('resolveChatImageItem resolves remote URLs, data URIs, and local file paths
   assert.equal(resolveChatImageItem('/etc/passwd', 'secret', true), null);
 });
 
-test('parseStandaloneImageLine detects markdown images and Hermes MEDIA: lines', () => {
+test('parseStandaloneImageLine detects markdown images, angle-bracket spaced paths, and MEDIA lines', () => {
   const md = parseStandaloneImageLine('![Title screen](assets/ui/title.png)');
   assert.ok(md);
   assert.equal(md.alt, 'Title screen');
   assert.equal(md.isLocalFile, true);
 
-  const media = parseStandaloneImageLine('MEDIA:~/Pictures/boss_sheet.webp');
+  const spacedMd = parseStandaloneImageLine('![UI Mock](<C:\\Users\\My Name\\Desktop\\ui mock.png>)');
+  assert.ok(spacedMd);
+  assert.equal(spacedMd.filename, 'ui mock.png');
+  assert.equal(spacedMd.rawSource, 'C:\\Users\\My Name\\Desktop\\ui mock.png');
+
+  const media = parseStandaloneImageLine('MEDIA:~/Pictures/My Renders/boss sheet.webp');
   assert.ok(media);
-  assert.equal(media.filename, 'boss_sheet.webp');
+  assert.equal(media.filename, 'boss sheet.webp');
   assert.equal(media.isLocalFile, true);
 
   assert.equal(parseStandaloneImageLine('Here is assets/ui/title.png in prose'), null);
 });
 
-test('extractMessageImages groups unique images across markdown, MEDIA:, URLs, and inline paths while skipping code fences', () => {
+test('extractMessageImages groups unique images including quoted paths with spaces while skipping code fences', () => {
   const msg = [
-    'Generated 3 assets for the level:',
+    'Generated 4 assets for the level:',
     '- `assets/tiles/grass.png`',
+    '- `C:\\Users\\My Name\\Desktop\\level map.png`',
     '- `/tmp/renders/hero.webp`',
     'MEDIA:/tmp/renders/hero.webp',
     'Also see https://cdn.example.com/fx/explosion.gif',
@@ -63,12 +71,28 @@ test('extractMessageImages groups unique images across markdown, MEDIA:, URLs, a
   ].join('\n');
 
   const images = extractMessageImages(msg);
-  assert.equal(images.length, 3);
+  assert.equal(images.length, 4);
   assert.deepEqual(
     images.map((i) => i.filename),
-    ['hero.webp', 'explosion.gif', 'grass.png']
+    ['hero.webp', 'explosion.gif', 'grass.png', 'level map.png']
   );
-  assert.equal(getGalleryLayout(images.length), 'trio');
+  assert.equal(getGalleryLayout(images.length), 'quad');
+});
+
+test('formatAttachedImageMarkdown and withImageCacheBust format cleanly', () => {
+  assert.equal(
+    formatAttachedImageMarkdown('shot.png', '/tmp/shot.png'),
+    '![shot.png](/tmp/shot.png)'
+  );
+  assert.equal(
+    formatAttachedImageMarkdown('ui mock.png', 'C:\\Users\\My Name\\ui mock.png'),
+    '![ui mock.png](<C:\\Users\\My Name\\ui mock.png>)'
+  );
+  assert.equal(
+    withImageCacheBust('/api/hermes/local-image?path=a.png', 2),
+    '/api/hermes/local-image?path=a.png&_r=2'
+  );
+  assert.equal(withImageCacheBust('data:image/png;base64,abc', 2), 'data:image/png;base64,abc');
 });
 
 test('getGalleryLayout maps image counts to clean grouped layouts', () => {

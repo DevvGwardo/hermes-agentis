@@ -1765,11 +1765,13 @@ async function createServer() {
         ];
 
     let resolvedPath: string | null = null;
+    let resolvedStat: fs.Stats | null = null;
     for (const candidate of candidates) {
       try {
         const st = fs.statSync(candidate);
         if (st.isFile() && st.size <= MAX_LOCAL_IMAGE_BYTES) {
           resolvedPath = candidate;
+          resolvedStat = st;
           break;
         }
       } catch {
@@ -1777,18 +1779,94 @@ async function createServer() {
       }
     }
 
-    if (!resolvedPath) {
+    if (!resolvedPath || !resolvedStat) {
       res.status(404).json({ error: "Image file not found" });
+      return;
+    }
+
+    const etag = `W/"${resolvedStat.size}-${Math.trunc(resolvedStat.mtimeMs)}"`;
+    res.setHeader("ETag", etag);
+    res.setHeader("Cache-Control", "no-cache");
+    if (req.headers["if-none-match"] === etag) {
+      res.status(304).end();
       return;
     }
 
     res.setHeader("Content-Type", mime);
     res.setHeader("X-Content-Type-Options", "nosniff");
-    res.setHeader("Cache-Control", "private, max-age=60");
     if (ext === ".svg") {
       res.setHeader("Content-Security-Policy", "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'");
     }
     res.sendFile(resolvedPath);
+  });
+
+  const UPLOAD_MIME_TO_EXT: Record<string, string> = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/jpg": ".jpg",
+    "image/webp": ".webp",
+    "image/gif": ".gif",
+    "image/avif": ".avif",
+    "image/bmp": ".bmp",
+  };
+  const MAX_UPLOAD_IMAGE_BYTES = 15 * 1024 * 1024;
+
+  app.post("/api/hermes/uploads", express.json({ limit: "22mb" }), (req, res) => {
+    const body = (req.body || {}) as {
+      filename?: string;
+      mimeType?: string;
+      dataBase64?: string;
+    };
+    const rawData = typeof body.dataBase64 === "string" ? body.dataBase64.trim() : "";
+    if (!rawData) {
+      res.status(400).json({ error: "Missing image payload" });
+      return;
+    }
+
+    let mimeType = typeof body.mimeType === "string" ? body.mimeType.toLowerCase().trim() : "";
+    let b64 = rawData;
+    const dataUriMatch = /^data:(image\/[a-z0-9+.-]+);base64,(.+)$/i.exec(rawData);
+    if (dataUriMatch) {
+      mimeType = dataUriMatch[1].toLowerCase();
+      b64 = dataUriMatch[2];
+    }
+
+    const extFromMime = UPLOAD_MIME_TO_EXT[mimeType];
+    const rawName = typeof body.filename === "string" ? path.basename(body.filename) : "";
+    const extFromName = path.extname(rawName).toLowerCase();
+    const ext = extFromMime || (LOCAL_IMAGE_MIME[extFromName] && extFromName !== ".svg" ? extFromName : "");
+    if (!ext) {
+      res.status(415).json({ error: "Unsupported image format" });
+      return;
+    }
+
+    const buffer = Buffer.from(b64, "base64");
+    if (buffer.length === 0 || buffer.length > MAX_UPLOAD_IMAGE_BYTES) {
+      res.status(413).json({ error: "Image must be between 1 byte and 15 MB" });
+      return;
+    }
+
+    const stem = (rawName ? rawName.slice(0, rawName.length - extFromName.length) : "image")
+      .replace(/[^a-zA-Z0-9._-]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 48) || "image";
+    const stamp = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const finalName = `${stem}-${stamp}${ext}`;
+    const uploadsDir = path.join(os.homedir(), ".hermes", "uploads");
+
+    try {
+      fs.mkdirSync(uploadsDir, { recursive: true });
+      const savedPath = path.join(uploadsDir, finalName);
+      fs.writeFileSync(savedPath, buffer);
+      res.status(201).json({
+        ok: true,
+        path: savedPath,
+        filename: rawName || finalName,
+        previewUrl: `/api/hermes/local-image?path=${encodeURIComponent(savedPath)}`,
+      });
+    } catch (err) {
+      res.status(500).json({ error: (err as Error)?.message || "Failed to save image" });
+    }
   });
 
   app.get("/api/health", (_req, res) => {
@@ -2365,7 +2443,7 @@ async function createServer() {
     if (channel && localItems.length === 0) {
       try {
         const msgRes = await fetchHermesGateway(
-          `/api/sessions/${encodeURIComponent(channel.session_id)}/messages?inline_images=false`,
+          `/api/sessions/${encodeURIComponent(channel.session_id)}/messages`,
           { method: "GET" },
           2500,
           undefined,
