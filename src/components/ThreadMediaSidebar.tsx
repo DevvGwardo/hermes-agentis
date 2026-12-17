@@ -75,6 +75,7 @@ interface ThreadMediaSidebarProps {
     previewUrl: string;
   }) => void;
   onDropAssetFiles?: (files: FileList | File[]) => void;
+  externalShader?: { code: string; nonce: number } | null;
   onSendSnapshotToChat?: (dataUri: string, filename: string) => Promise<void> | void;
 }
 
@@ -145,6 +146,7 @@ export function ThreadMediaSidebar({
   onJumpToEntry,
   onAttachAssetToChat,
   onDropAssetFiles,
+  externalShader,
   onSendSnapshotToChat,
 }: ThreadMediaSidebarProps) {
   const [panelTab, setPanelTab] = useState<'stage' | 'live' | 'shader' | 'files'>('stage');
@@ -197,6 +199,13 @@ export function ThreadMediaSidebar({
   const [browseError, setBrowseError] = useState<string | null>(null);
   const [browseSearch, setBrowseSearch] = useState('');
   const [browseKind, setBrowseKind] = useState<'all' | '3d' | 'image' | 'audio' | 'video'>('all');
+
+  // Switch straight to GLSL tab when user clicks "GLSL Lab" on a chat shader block
+  useEffect(() => {
+    if (externalShader?.code) {
+      setPanelTab('shader');
+    }
+  }, [externalShader?.nonce]);
 
   // Reset group filter if selected group disappears on channel switch
   useEffect(() => {
@@ -813,7 +822,7 @@ export function ThreadMediaSidebar({
 
         {/* ===================== GLSL SHADER PLAYGROUND TAB ===================== */}
         {panelTab === 'shader' && (
-          <ShaderPlayground onSendSnapshotToChat={onSendSnapshotToChat} />
+          <ShaderPlayground externalShader={externalShader} onSendSnapshotToChat={onSendSnapshotToChat} />
         )}
 
         {/* ===================== WORKSPACE FILES BROWSER TAB ===================== */}

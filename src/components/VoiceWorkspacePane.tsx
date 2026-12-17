@@ -317,6 +317,7 @@ export function VoiceWorkspacePane({
   const [contextMonitorOpen, setContextMonitorOpen] = useState(false);
   const [mediaSidebarOpen, setMediaSidebarOpen] = useState(false);
   const [selectedMediaKey, setSelectedMediaKey] = useState<string | null>(null);
+  const [stageGlslShader, setStageGlslShader] = useState<{ code: string; nonce: number } | null>(null);
   const [dismissedPressureByChannel, setDismissedPressureByChannel] = useState<Record<string, ContextPressureLevel>>({});
   const [compactThreadHeader, setCompactThreadHeader] = useState(false);
   const [threadMoreMenuOpen, setThreadMoreMenuOpen] = useState(false);
@@ -3296,6 +3297,13 @@ export function VoiceWorkspacePane({
                             animateDecode={!entry.id.startsWith('init-') && !entry.streaming}
                             isErrorDiagnostic={isErrorDiagnostic}
                             highlightQuery={activeHighlightQuery}
+                            onOpenGlslInLab={(glslCode) => {
+                              setStageGlslShader((prev) => ({
+                                code: glslCode,
+                                nonce: (prev?.nonce ?? 0) + 1,
+                              }));
+                              setMediaSidebarOpen(true);
+                            }}
                             onSelectImage={openMediaStageForImage}
                             onSelectAsset={openMediaStageForAsset}
                           />
@@ -3507,6 +3515,7 @@ export function VoiceWorkspacePane({
               items={threadMedia.items}
               groups={threadMedia.groups}
               selectedKey={selectedMediaKey}
+              externalShader={stageGlslShader}
               overlayMode={!isDesktopLg || threadTasksDockMode === 'overlay'}
               onSelectKey={(key) => setSelectedMediaKey(key)}
               onClose={() => setMediaSidebarOpen(false)}

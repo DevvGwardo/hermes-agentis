@@ -15,10 +15,14 @@ import {
 } from '../utils/shaderPresets';
 
 interface ShaderPlaygroundProps {
+  externalShader?: { code: string; nonce: number } | null;
   onSendSnapshotToChat?: (dataUri: string, filename: string) => Promise<void> | void;
 }
 
-export function ShaderPlayground({ onSendSnapshotToChat }: ShaderPlaygroundProps) {
+export function ShaderPlayground({
+  externalShader,
+  onSendSnapshotToChat,
+}: ShaderPlaygroundProps) {
   const [presetId, setPresetId] = useState(GAME_SHADER_PRESETS[0].id);
   const [code, setCode] = useState(GAME_SHADER_PRESETS[0].fragmentSource);
   const [params, setParams] = useState<[number, number, number]>(
@@ -47,6 +51,13 @@ export function ShaderPlayground({ onSendSnapshotToChat }: ShaderPlaygroundProps
   paramsRef.current = params;
   const mouseRef = useRef<[number, number]>([0.5, 0.5]);
   const timeRef = useRef(0);
+
+  useEffect(() => {
+    if (externalShader?.code) {
+      setCode(externalShader.code);
+      timeRef.current = 0;
+    }
+  }, [externalShader?.nonce]);
 
   const activePreset =
     GAME_SHADER_PRESETS.find((p) => p.id === presetId) ?? GAME_SHADER_PRESETS[0];

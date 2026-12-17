@@ -219,3 +219,22 @@ export function formatGlslCompileError(rawLog: string): string {
     .join(' · ');
   return cleaned || 'Shader compilation failed';
 }
+
+const GLSL_LANG_RE = /^(glsl|frag|fragment|fs|shader|webgl)$/i;
+
+/**
+ * Detects whether a fenced code block in chat is a runnable GLSL fragment shader
+ * suitable for one-click loading into the right-side GLSL Shader Playground.
+ */
+export function isGlslFragmentBlock(language: string, code: string): boolean {
+  const trimmed = code.trim();
+  if (!trimmed || trimmed.length > 64_000) return false;
+  const langMatch = GLSL_LANG_RE.test(language.trim());
+  const hasMain = /void\s+main\s*\(/.test(trimmed);
+  const hasFragOut = /\bgl_FragColor\b/.test(trimmed);
+  if (langMatch && hasMain && hasFragOut) return true;
+  if (!language.trim() && hasMain && hasFragOut && /\bprecision\s+(lowp|mediump|highp)\s+float\b/.test(trimmed)) {
+    return true;
+  }
+  return false;
+}
