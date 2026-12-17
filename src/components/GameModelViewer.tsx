@@ -2,6 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
+import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
+import { PLYLoader } from 'three/examples/jsm/loaders/PLYLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
@@ -24,13 +28,21 @@ import {
   Wrench,
   RotateCw,
   Sun,
+  Ruler,
+  Scissors,
+  Sliders,
   Triangle,
+  Video,
+  Square,
 } from 'lucide-react';
 import {
   auditModelBudget,
   buildOptimizationPrompt,
+  clampExposure,
   computeContactSheetLayout,
+  computeMeasure3D,
   TURNAROUND_VIEWS,
+  type MeasureDelta,
   type ModelBudgetProfile,
   type TextureDimInfo,
 } from '../utils/gameStageTools';
@@ -44,6 +56,7 @@ export type ShadingMode =
   | 'clay'
   | 'uv'
   | 'wire-overlay'
+  | 'backface'
   | 'albedo'
   | 'roughness'
   | 'metalness'
@@ -63,6 +76,18 @@ export interface MaterialNodeInfo {
   roughness: number | null;
   metalness: number | null;
   channels: MaterialChannelSlot[];
+}
+
+export interface MorphTargetInfo {
+  name: string;
+  value: number;
+  meshCount: number;
+}
+
+export interface PickedMeshInfo {
+  uuid: string;
+  name: string;
+  triangles: number;
 }
 
 export interface ModelStats {
@@ -301,6 +326,20 @@ export function GameModelViewer({
   const [lighting, setLighting] = useState<LightingPreset>('studio');
   const [sentSnap, setSentSnap] = useState(false);
   const [sentSheet, setSentSheet] = useState(false);
+  const [orthoMode, setOrthoMode] = useState(false);
+  const [exposure, setExposure] = useState(1.1);
+  const [sliceEnabled, setSliceEnabled] = useState(false);
+  const [sliceAxis, setSliceAxis] = useState<'y' | 'x' | 'z'>('y');
+  const [slicePercent, setSlicePercent] = useState(65);
+  const [measureMode, setMeasureMode] = useState(false);
+  const [measureResult, setMeasureResult] = useState<MeasureDelta | null>(null);
+  const [measurePointCount, setMeasurePointCount] = useState(0);
+  const [pickedMesh, setPickedMesh] = useState<PickedMeshInfo | null>(null);
+  const [morphTargets, setMorphTargets] = useState<MorphTargetInfo[]>([]);
+  const [morphsOpen, setMorphsOpen] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recordedChunksRef = useRef<Blob[]>([]);
 
   const [clipNames, setClipNames] = useState<string[]>([]);
   const [activeClipIdx, setActiveClipIdx] = useState(0);
@@ -318,6 +357,12 @@ export function GameModelViewer({
     showScaleRef,
     autoRotate,
     lighting,
+    orthoMode,
+    exposure,
+    sliceEnabled,
+    sliceAxis,
+    slicePercent,
+    measureMode,
     activeClipIdx,
     playingAnim,
     animSpeed,
@@ -331,6 +376,12 @@ export function GameModelViewer({
     showScaleRef,
     autoRotate,
     lighting,
+    orthoMode,
+    exposure,
+    sliceEnabled,
+    sliceAxis,
+    slicePercent,
+    measureMode,
     activeClipIdx,
     playingAnim,
     animSpeed,
@@ -345,11 +396,15 @@ export function GameModelViewer({
     captureTurnaroundSheet: (title: string, subtitle: string) => string;
     toggleMeshVisibility: (uuid: string) => void;
     showAllMeshes: () => void;
+    setMorphWeight: (name: string, weight: number) => void;
+    resetMorphWeights: () => void;
+    clearMeasurement: () => void;
+    getCanvas: () => HTMLCanvasElement;
   } | null>(null);
 
   useEffect(() => {
     sceneApiRef.current?.applyVisualFlags();
-  }, [shadingMode, showGrid, showAxes, showBBox, showSkeleton, showScaleRef, autoRotate, lighting]);
+  }, [shadingMode, showGrid, showAxes, showBBox, showSkeleton, showScaleRef, autoRotate, lighting, orthoMode, exposure, sliceEnabled, sliceAxis, slicePercent, measureMode]);
 
   useEffect(() => {
     sceneApiRef.current?.selectClip(activeClipIdx);
@@ -371,6 +426,10 @@ export function GameModelViewer({
     setBoneCount(0);
     setAnimTime(0);
     setAnimDuration(0);
+    setMorphTargets([]);
+    setPickedMesh(null);
+    setMeasureResult(null);
+    setMeasurePointCount(0);
 
     const width = Math.max(container.clientWidth, 240);
     const height = Math.max(container.clientHeight, 220);
@@ -378,8 +437,11 @@ export function GameModelViewer({
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x07090e);
 
-    const camera = new THREE.PerspectiveCamera(42, width / height, 0.01, 2000);
-    camera.position.set(2.8, 2.0, 2.8);
+    const perspCamera = new THREE.PerspectiveCamera(42, width / height, 0.01, 2000);
+    perspCamera.position.set(2.8, 2.0, 2.8);
+    const orthoCamera = new THREE.OrthographicCamera(-2, 2, 2, -2, 0.01, 2000);
+    orthoCamera.position.copy(perspCamera.position);
+    let activeCamera: THREE.PerspectiveCamera | THREE.OrthographicCamera = perspCamera;
 
     let renderer: THREE.WebGLRenderer;
     try {
@@ -402,6 +464,7 @@ export function GameModelViewer({
     renderer.toneMappingExposure = 1.1;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.localClippingEnabled = true;
 
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
@@ -413,7 +476,7 @@ export function GameModelViewer({
     const envTarget = pmrem.fromScene(new RoomEnvironment(), 0.04);
     scene.environment = envTarget.texture;
 
-    const controls = new OrbitControls(camera, renderer.domElement);
+    const controls = new OrbitControls(activeCamera as THREE.Camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.07;
     controls.screenSpacePanning = true;
@@ -438,6 +501,56 @@ export function GameModelViewer({
       transparent: true,
       opacity: 0.55,
     });
+    const backfaceMat = new THREE.ShaderMaterial({
+      side: THREE.DoubleSide,
+      clipping: true,
+      vertexShader: `
+        varying vec3 vViewNormal;
+        void main() {
+          vViewNormal = normalize(normalMatrix * normal);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        varying vec3 vViewNormal;
+        void main() {
+          float ndl = abs(dot(normalize(vViewNormal), normalize(vec3(0.4, 0.7, 0.6))));
+          if (gl_FrontFacing) {
+            vec3 frontCol = mix(vec3(0.16, 0.21, 0.28), vec3(0.55, 0.64, 0.74), ndl);
+            gl_FragColor = vec4(frontCol, 1.0);
+          } else {
+            vec3 backCol = mix(vec3(0.75, 0.08, 0.42), vec3(0.98, 0.28, 0.64), ndl);
+            gl_FragColor = vec4(backCol, 1.0);
+          }
+        }
+      `,
+    });
+
+    const clipPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 100);
+    let modelBox = new THREE.Box3(new THREE.Vector3(-1, 0, -1), new THREE.Vector3(1, 2, 1));
+    const morphBindings = new Map<string, Array<{ mesh: THREE.Mesh; index: number }>>();
+
+    // 3D Tape Measure overlay group
+    const measureGroup = new THREE.Group();
+    measureGroup.name = '__measure_overlay__';
+    scene.add(measureGroup);
+    const measurePoints: THREE.Vector3[] = [];
+    const measureDotGeo = new THREE.SphereGeometry(0.03, 14, 14);
+    const measureDotMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee, depthTest: false });
+    const measureLineMat = new THREE.LineBasicMaterial({ color: 0x22d3ee, depthTest: false });
+
+    const clearMeasurement = () => {
+      measurePoints.length = 0;
+      while (measureGroup.children.length > 0) {
+        const ch = measureGroup.children[0];
+        measureGroup.remove(ch);
+        if ((ch as THREE.Line).isLine) {
+          (ch as THREE.Line).geometry.dispose();
+        }
+      }
+      setMeasureResult(null);
+      setMeasurePointCount(0);
+    };
 
     // Lights
     const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x1e293b, 0.9);
@@ -498,26 +611,42 @@ export function GameModelViewer({
     const wireOverlays: THREE.LineSegments[] = [];
     const meshByUuid = new Map<string, THREE.Mesh>();
 
+    const syncOrthoFrustum = (aspect: number, distHint?: number) => {
+      const halfH = Math.max((distHint ?? frameRadius * 2.35) * Math.tan(THREE.MathUtils.degToRad(21)), 0.2);
+      orthoCamera.left = -halfH * aspect;
+      orthoCamera.right = halfH * aspect;
+      orthoCamera.top = halfH;
+      orthoCamera.bottom = -halfH;
+      orthoCamera.near = 0.005;
+      orthoCamera.far = Math.max(frameRadius * 120, 400);
+      orthoCamera.updateProjectionMatrix();
+    };
+
     const fitCamera = (preset: CameraPreset) => {
       const dist = Math.max(frameRadius * 2.35, 0.6);
       const target = new THREE.Vector3(0, frameCenterY, 0);
+      const nextPos = new THREE.Vector3();
       if (preset === 'front') {
-        camera.position.set(0, frameCenterY, dist);
+        nextPos.set(0, frameCenterY, dist);
       } else if (preset === 'back') {
-        camera.position.set(0, frameCenterY, -dist);
+        nextPos.set(0, frameCenterY, -dist);
       } else if (preset === 'left') {
-        camera.position.set(-dist, frameCenterY, 0);
+        nextPos.set(-dist, frameCenterY, 0);
       } else if (preset === 'side' || preset === 'right') {
-        camera.position.set(dist, frameCenterY, 0);
+        nextPos.set(dist, frameCenterY, 0);
       } else if (preset === 'top') {
-        camera.position.set(0, frameCenterY + dist * 1.15, 0.001);
+        nextPos.set(0, frameCenterY + dist * 1.15, 0.001);
       } else {
-        camera.position.set(dist * 0.78, frameCenterY + dist * 0.48, dist * 0.78);
+        nextPos.set(dist * 0.78, frameCenterY + dist * 0.48, dist * 0.78);
       }
+      perspCamera.position.copy(nextPos);
+      orthoCamera.position.copy(nextPos);
+      orthoCamera.zoom = 1;
       controls.target.copy(target);
-      camera.near = Math.max(dist / 500, 0.005);
-      camera.far = Math.max(dist * 60, 200);
-      camera.updateProjectionMatrix();
+      perspCamera.near = Math.max(dist / 500, 0.005);
+      perspCamera.far = Math.max(dist * 60, 200);
+      perspCamera.updateProjectionMatrix();
+      syncOrthoFrustum(perspCamera.aspect, dist);
       controls.update();
     };
 
@@ -580,21 +709,73 @@ export function GameModelViewer({
         renderer.toneMappingExposure = 1.0;
       }
 
+      // Apply user exposure override
+      renderer.toneMappingExposure = clampExposure(s.exposure);
+
+      // Sync Orthographic vs Perspective camera seamlessly
+      const wantCam = s.orthoMode ? orthoCamera : perspCamera;
+      if (wantCam !== activeCamera) {
+        const curDist = activeCamera.position.distanceTo(controls.target);
+        wantCam.position.copy(activeCamera.position);
+        wantCam.quaternion.copy(activeCamera.quaternion);
+        if (wantCam === orthoCamera) {
+          orthoCamera.zoom = 1;
+          syncOrthoFrustum(perspCamera.aspect, curDist);
+        }
+        activeCamera = wantCam;
+        controls.object = activeCamera;
+        controls.update();
+      }
+
+      // Update section clipping plane
+      if (s.sliceEnabled) {
+        const t = Math.max(0.01, Math.min(0.99, s.slicePercent / 100));
+        if (s.sliceAxis === 'x') {
+          clipPlane.normal.set(-1, 0, 0);
+          clipPlane.constant = THREE.MathUtils.lerp(modelBox.min.x, modelBox.max.x, t);
+        } else if (s.sliceAxis === 'z') {
+          clipPlane.normal.set(0, 0, -1);
+          clipPlane.constant = THREE.MathUtils.lerp(modelBox.min.z, modelBox.max.z, t);
+        } else {
+          clipPlane.normal.set(0, -1, 0);
+          clipPlane.constant = THREE.MathUtils.lerp(modelBox.min.y, modelBox.max.y, t);
+        }
+      }
+      const activePlanes = s.sliceEnabled ? [clipPlane] : [];
+      normalMat.clippingPlanes = activePlanes;
+      clayMat.clippingPlanes = activePlanes;
+      uvMat.clippingPlanes = activePlanes;
+      backfaceMat.clippingPlanes = activePlanes;
+
       // Apply shading debug mode cleanly without mutating original materials
       for (const [mesh, origMat] of originalMaterials.entries()) {
+        const origList = Array.isArray(origMat) ? origMat : [origMat];
+        for (const om of origList) {
+          if (om) {
+            om.clippingPlanes = activePlanes;
+            om.needsUpdate = false;
+          }
+        }
         if (s.shadingMode === 'normals') {
           mesh.material = normalMat;
         } else if (s.shadingMode === 'clay') {
           mesh.material = clayMat;
         } else if (s.shadingMode === 'uv') {
           mesh.material = uvMat;
+        } else if (s.shadingMode === 'backface') {
+          mesh.material = backfaceMat;
         } else if (
           s.shadingMode === 'albedo' ||
           s.shadingMode === 'roughness' ||
           s.shadingMode === 'metalness' ||
           s.shadingMode === 'emissive'
         ) {
-          mesh.material = getChannelMat(origMat, s.shadingMode);
+          const chMat = getChannelMat(origMat, s.shadingMode);
+          const chList = Array.isArray(chMat) ? chMat : [chMat];
+          for (const cm of chList) {
+            if (cm) cm.clippingPlanes = activePlanes;
+          }
+          mesh.material = chMat;
         } else {
           mesh.material = origMat;
         }
@@ -628,12 +809,12 @@ export function GameModelViewer({
     };
 
     const captureDataUrl = () => {
-      renderer.render(scene, camera);
+      renderer.render(scene, activeCamera);
       return renderer.domElement.toDataURL('image/png');
     };
 
     const captureTurnaroundSheet = (title: string, subtitle: string) => {
-      const savedPos = camera.position.clone();
+      const savedPos = activeCamera.position.clone();
       const savedTarget = controls.target.clone();
       const savedAutoRotate = controls.autoRotate;
       const savedDamping = controls.enableDamping;
@@ -693,7 +874,7 @@ export function GameModelViewer({
         const cell = layout.cells[idx];
         if (!cell) return;
         fitCamera(view.preset);
-        renderer.render(scene, camera);
+        renderer.render(scene, activeCamera);
 
         ctx.save();
         ctx.beginPath();
@@ -735,12 +916,13 @@ export function GameModelViewer({
       });
 
       // Restore user camera seamlessly
-      camera.position.copy(savedPos);
+      perspCamera.position.copy(savedPos);
+      orthoCamera.position.copy(savedPos);
       controls.target.copy(savedTarget);
       controls.autoRotate = savedAutoRotate;
       controls.enableDamping = savedDamping;
       controls.update();
-      renderer.render(scene, camera);
+      renderer.render(scene, activeCamera);
 
       return sheet.toDataURL('image/png');
     };
@@ -761,6 +943,109 @@ export function GameModelViewer({
       setMeshNodes((prev) => prev.map((n) => ({ ...n, visible: true })));
     };
 
+    const setMorphWeight = (name: string, weight: number) => {
+      const clamped = Math.max(0, Math.min(1, weight));
+      const targets = morphBindings.get(name);
+      if (targets) {
+        for (const t of targets) {
+          if (t.mesh.morphTargetInfluences) {
+            t.mesh.morphTargetInfluences[t.index] = clamped;
+          }
+        }
+      }
+      setMorphTargets((prev) =>
+        prev.map((m) => (m.name === name ? { ...m, value: clamped } : m))
+      );
+    };
+
+    const resetMorphWeights = () => {
+      for (const targets of morphBindings.values()) {
+        for (const t of targets) {
+          if (t.mesh.morphTargetInfluences) {
+            t.mesh.morphTargetInfluences[t.index] = 0;
+          }
+        }
+      }
+      setMorphTargets((prev) => prev.map((m) => ({ ...m, value: 0 })));
+    };
+
+    // Raycast click handler: 3D Tape Measure (Measure mode) or Alt+Click Mesh Picker
+    const raycaster = new THREE.Raycaster();
+    const pointerNdc = new THREE.Vector2();
+    let pointerDownPos: { x: number; y: number } | null = null;
+
+    const onPointerDown = (ev: PointerEvent) => {
+      if (ev.button !== 0) return;
+      pointerDownPos = { x: ev.clientX, y: ev.clientY };
+    };
+
+    const onPointerUp = (ev: PointerEvent) => {
+      if (!pointerDownPos || !loadedRoot) return;
+      const moveDist = Math.hypot(ev.clientX - pointerDownPos.x, ev.clientY - pointerDownPos.y);
+      pointerDownPos = null;
+      if (moveDist > 5) return; // was an orbit drag
+
+      const wantMeasure = stateRef.current.measureMode;
+      const wantPick = !wantMeasure && ev.altKey;
+      if (!wantMeasure && !wantPick) return;
+
+      const rect = renderer.domElement.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      pointerNdc.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+      pointerNdc.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+
+      raycaster.setFromCamera(pointerNdc, activeCamera);
+      const visibleMeshes = Array.from(meshByUuid.values()).filter((m) => m.visible);
+      const hits = raycaster.intersectObjects(visibleMeshes, false);
+      if (hits.length === 0) return;
+
+      const hit = hits[0];
+      if (wantPick) {
+        const mesh = hit.object as THREE.Mesh;
+        const geom = mesh.geometry;
+        const pos = geom?.getAttribute('position');
+        const tris = geom?.index
+          ? Math.floor(geom.index.count / 3)
+          : pos
+          ? Math.floor(pos.count / 3)
+          : 0;
+        setPickedMesh({
+          uuid: mesh.uuid,
+          name: mesh.name || 'Unnamed Mesh',
+          triangles: tris,
+        });
+        return;
+      }
+
+      // Measure mode: drop point A, then point B
+      if (measurePoints.length >= 2) {
+        clearMeasurement();
+      }
+      const pt = hit.point.clone();
+      measurePoints.push(pt);
+      const dotScale = Math.max(frameRadius * 0.45, 0.25);
+      const dot = new THREE.Mesh(measureDotGeo, measureDotMat);
+      dot.position.copy(pt);
+      dot.scale.setScalar(dotScale);
+      dot.renderOrder = 999;
+      measureGroup.add(dot);
+      setMeasurePointCount(measurePoints.length);
+
+      if (measurePoints.length === 2) {
+        const lineGeo = new THREE.BufferGeometry().setFromPoints([
+          measurePoints[0],
+          measurePoints[1],
+        ]);
+        const line = new THREE.Line(lineGeo, measureLineMat);
+        line.renderOrder = 998;
+        measureGroup.add(line);
+        setMeasureResult(computeMeasure3D(measurePoints[0], measurePoints[1]));
+      }
+    };
+
+    renderer.domElement.addEventListener('pointerdown', onPointerDown);
+    renderer.domElement.addEventListener('pointerup', onPointerUp);
+
     sceneApiRef.current = {
       setCameraPreset: fitCamera,
       applyVisualFlags,
@@ -770,6 +1055,10 @@ export function GameModelViewer({
       captureTurnaroundSheet,
       toggleMeshVisibility,
       showAllMeshes,
+      setMorphWeight,
+      resetMorphWeights,
+      clearMeasurement,
+      getCanvas: () => renderer.domElement,
     };
 
     const attachLoadedModel = (root: THREE.Object3D, loadedClips: THREE.AnimationClip[]) => {
@@ -852,8 +1141,29 @@ export function GameModelViewer({
         scene.add(skeletonHelper);
       }
 
+      modelBox = new THREE.Box3().setFromObject(root);
       const sphere = new THREE.Sphere();
-      new THREE.Box3().setFromObject(root).getBoundingSphere(sphere);
+      modelBox.getBoundingSphere(sphere);
+
+      // Collect morph targets / blendshapes across all meshes
+      morphBindings.clear();
+      root.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (!mesh.isMesh || !mesh.morphTargetDictionary || !mesh.morphTargetInfluences) return;
+        for (const [mName, idx] of Object.entries(mesh.morphTargetDictionary)) {
+          const list = morphBindings.get(mName) ?? [];
+          list.push({ mesh, index: idx });
+          morphBindings.set(mName, list);
+        }
+      });
+      const collectedMorphs: MorphTargetInfo[] = Array.from(morphBindings.entries()).map(
+        ([name, list]) => ({
+          name,
+          value: list[0]?.mesh.morphTargetInfluences?.[list[0].index] ?? 0,
+          meshCount: list.length,
+        })
+      );
+      setMorphTargets(collectedMorphs);
       frameRadius = Math.max(sphere.radius, 0.25);
       frameCenterY = Math.max(size.y * 0.5, 0.1);
 
@@ -935,8 +1245,14 @@ export function GameModelViewer({
       ? withAssetCacheBust(siblingBaseUrl, reloadNonce)
       : src;
 
+    let dracoLoader: DRACOLoader | null = null;
+
     if (ext === '.glb' || ext === '.gltf') {
       const loader = new GLTFLoader();
+      dracoLoader = new DRACOLoader();
+      dracoLoader.setDecoderPath('/api/hermes/draco/');
+      loader.setDRACOLoader(dracoLoader);
+      loader.setMeshoptDecoder(MeshoptDecoder);
       loader.load(
         effectiveSrc,
         (gltf) => attachLoadedModel(gltf.scene, gltf.animations || []),
@@ -1001,6 +1317,49 @@ export function GameModelViewer({
         undefined,
         onLoadError
       );
+    } else if (ext === '.fbx') {
+      const loader = new FBXLoader();
+      loader.load(
+        effectiveSrc,
+        (fbx) => {
+          fbx.traverse((child) => {
+            const mesh = child as THREE.Mesh;
+            if (mesh.isMesh && !mesh.material) {
+              mesh.material = new THREE.MeshStandardMaterial({
+                color: 0xcbd5e1,
+                roughness: 0.55,
+                metalness: 0.15,
+              });
+            }
+          });
+          attachLoadedModel(fbx, fbx.animations || []);
+        },
+        undefined,
+        onLoadError
+      );
+    } else if (ext === '.ply') {
+      const loader = new PLYLoader();
+      loader.load(
+        effectiveSrc,
+        (geometry) => {
+          if (!geometry.getAttribute('normal')) {
+            geometry.computeVertexNormals();
+          }
+          const hasVertexColors = Boolean(geometry.getAttribute('color'));
+          const mat = new THREE.MeshStandardMaterial({
+            color: hasVertexColors ? 0xffffff : 0x94a3b8,
+            vertexColors: hasVertexColors,
+            roughness: 0.5,
+            metalness: 0.15,
+          });
+          const mesh = new THREE.Mesh(geometry, mat);
+          const group = new THREE.Group();
+          group.add(mesh);
+          attachLoadedModel(group, []);
+        },
+        undefined,
+        onLoadError
+      );
     } else {
       setError(`Unsupported 3D format: ${ext}`);
       setLoading(false);
@@ -1010,8 +1369,9 @@ export function GameModelViewer({
       if (disposed) return;
       const rect = entries[0]?.contentRect;
       if (!rect || rect.width < 10 || rect.height < 10) return;
-      camera.aspect = rect.width / rect.height;
-      camera.updateProjectionMatrix();
+      perspCamera.aspect = rect.width / rect.height;
+      perspCamera.updateProjectionMatrix();
+      syncOrthoFrustum(perspCamera.aspect);
       renderer.setSize(rect.width, rect.height, false);
     });
     resizeObserver.observe(container);
@@ -1035,7 +1395,7 @@ export function GameModelViewer({
         }
       }
       controls.update();
-      renderer.render(scene, camera);
+      renderer.render(scene, activeCamera);
     };
     animate();
 
@@ -1044,6 +1404,15 @@ export function GameModelViewer({
       sceneApiRef.current = null;
       window.cancelAnimationFrame(rafId);
       resizeObserver.disconnect();
+      renderer.domElement.removeEventListener('pointerdown', onPointerDown);
+      renderer.domElement.removeEventListener('pointerup', onPointerUp);
+      if (dracoLoader) dracoLoader.dispose();
+      clearMeasurement();
+      scene.remove(measureGroup);
+      measureDotGeo.dispose();
+      measureDotMat.dispose();
+      measureLineMat.dispose();
+      backfaceMat.dispose();
       controls.dispose();
       // Restore original materials before disposing root so shared debug mats aren't double-disposed
       for (const [mesh, origMat] of originalMaterials.entries()) {
@@ -1137,6 +1506,47 @@ export function GameModelViewer({
     window.setTimeout(() => setSentSheet(false), 1800);
   };
 
+  const handleToggleRecording = () => {
+    if (recording && mediaRecorderRef.current) {
+      mediaRecorderRef.current.stop();
+      setRecording(false);
+      return;
+    }
+    const canvas = sceneApiRef.current?.getCanvas();
+    if (!canvas || typeof MediaRecorder === 'undefined' || typeof canvas.captureStream !== 'function') {
+      return;
+    }
+    try {
+      const stream = canvas.captureStream(30);
+      const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
+        ? 'video/webm;codecs=vp9'
+        : 'video/webm';
+      const rec = new MediaRecorder(stream, { mimeType });
+      recordedChunksRef.current = [];
+      rec.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) recordedChunksRef.current.push(ev.data);
+      };
+      rec.onstop = () => {
+        const blob = new Blob(recordedChunksRef.current, { type: 'video/webm' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        const stem = filename.replace(/\.[^.]+$/, '') || 'model';
+        a.download = `${stem}-turntable.webm`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+        stream.getTracks().forEach((t) => t.stop());
+      };
+      mediaRecorderRef.current = rec;
+      rec.start();
+      setRecording(true);
+    } catch {
+      setRecording(false);
+    }
+  };
+
   const hiddenMeshCount = meshNodes.filter((n) => !n.visible).length;
   const audit = stats
     ? auditModelBudget({
@@ -1215,13 +1625,89 @@ export function GameModelViewer({
                 {preset === 'hero' ? '3/4' : preset}
               </button>
             ))}
+            <button
+              type="button"
+              data-testid="game-model-ortho-toggle"
+              onClick={() => setOrthoMode((o) => !o)}
+              aria-pressed={orthoMode}
+              title={orthoMode ? 'Switch to Perspective camera' : 'Switch to Orthographic camera'}
+              className={`px-1.5 py-0.5 rounded border font-mono text-[9.5px] uppercase transition-colors cursor-pointer ${
+                orthoMode
+                  ? 'bg-cyan-500/25 border-cyan-400/55 text-cyan-100'
+                  : 'bg-black/68 hover:bg-black/90 border-white/12 text-zinc-300 hover:text-white'
+              }`}
+            >
+              {orthoMode ? 'Ortho' : 'Persp'}
+            </button>
+          </div>
+        )}
+
+        {/* Bottom-Left Measure / Picked Mesh HUD */}
+        {!loading && !error && (measureMode || pickedMesh) && (
+          <div className="absolute bottom-2 left-2 z-10 flex flex-wrap items-center gap-1.5">
+            {measureMode && (
+              <div
+                data-testid="game-model-measure-hud"
+                className="px-2 py-1 rounded-md bg-black/82 border border-cyan-400/45 font-mono text-[10px] text-cyan-100 flex items-center gap-2"
+              >
+                <Ruler className="w-3 h-3 text-cyan-300 shrink-0" />
+                {measureResult ? (
+                  <span className="tabular-nums">
+                    <strong>{measureResult.label}</strong> (Δ {measureResult.dx.toFixed(2)}×{measureResult.dy.toFixed(2)}×{measureResult.dz.toFixed(2)}m)
+                  </span>
+                ) : (
+                  <span>
+                    {measurePointCount === 0
+                      ? 'Click point A on mesh'
+                      : 'Click point B on mesh'}
+                  </span>
+                )}
+                {measurePointCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => sceneApiRef.current?.clearMeasurement()}
+                    className="text-cyan-300 hover:text-white underline cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            )}
+            {pickedMesh && !measureMode && (
+              <div
+                data-testid="game-model-picked-hud"
+                className="px-2 py-1 rounded-md bg-black/82 border border-white/18 font-mono text-[10px] text-zinc-200 flex items-center gap-2"
+              >
+                <span className="truncate max-w-[160px]">{pickedMesh.name}</span>
+                <span className="text-zinc-400 tabular-nums">
+                  {formatCompactCount(pickedMesh.triangles)} tris
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    sceneApiRef.current?.toggleMeshVisibility(pickedMesh.uuid);
+                    setPickedMesh(null);
+                  }}
+                  className="text-rose-300 hover:text-white cursor-pointer"
+                >
+                  Hide
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPickedMesh(null)}
+                  className="text-zinc-400 hover:text-white cursor-pointer"
+                >
+                  ×
+                </button>
+              </div>
+            )}
           </div>
         )}
 
         {/* Bottom-Right Drag Hint */}
         {!loading && !error && (
           <div className="absolute bottom-1.5 right-2 z-10 font-mono text-[9.5px] text-zinc-500 pointer-events-none">
-            Drag orbit · Right-drag pan · Scroll zoom
+            Drag orbit · Alt+click pick · Scroll zoom
           </div>
         )}
       </div>
@@ -1236,6 +1722,7 @@ export function GameModelViewer({
               { id: 'normals', label: 'Norm' },
               { id: 'clay', label: 'Clay' },
               { id: 'uv', label: 'UV' },
+              { id: 'backface', label: 'Back' },
             ] as const
           ).map((mode) => (
             <button
@@ -1341,6 +1828,40 @@ export function GameModelViewer({
           </button>
           <button
             type="button"
+            data-testid="game-model-slice-toggle"
+            onClick={() => setSliceEnabled((sl) => !sl)}
+            aria-pressed={sliceEnabled}
+            title="Toggle interactive section clipping plane"
+            className={`h-6 px-1.5 rounded-md border font-mono text-[10px] inline-flex items-center gap-1 transition-colors cursor-pointer ${
+              sliceEnabled
+                ? 'border-fuchsia-400/55 bg-fuchsia-500/20 text-fuchsia-100'
+                : 'border-white/10 bg-white/[0.03] text-zinc-400 hover:text-white'
+            }`}
+          >
+            <Scissors className="w-2.5 h-2.5" />
+            <span>Slice</span>
+          </button>
+          <button
+            type="button"
+            data-testid="game-model-measure-toggle"
+            onClick={() => {
+              setMeasureMode((m) => {
+                if (m) sceneApiRef.current?.clearMeasurement();
+                return !m;
+              });
+            }}
+            aria-pressed={measureMode}
+            title="3D Tape Measure: click 2 points on the mesh to measure distance in meters"
+            className={`h-6 px-1.5 rounded-md border font-mono text-[10px] inline-flex items-center gap-1 transition-colors cursor-pointer ${
+              measureMode
+                ? 'border-cyan-400/55 bg-cyan-500/20 text-cyan-100'
+                : 'border-white/10 bg-white/[0.03] text-zinc-400 hover:text-white'
+            }`}
+          >
+            <Ruler className="w-2.5 h-2.5" />
+          </button>
+          <button
+            type="button"
             onClick={cycleLighting}
             title={`Lighting preset: ${lighting} (click to cycle)`}
             className="h-6 px-1.5 rounded-md border border-white/10 bg-white/[0.03] hover:bg-white/[0.08] font-mono text-[10px] text-zinc-300 hover:text-white inline-flex items-center gap-1 transition-colors cursor-pointer capitalize"
@@ -1348,6 +1869,22 @@ export function GameModelViewer({
             <Sun className="w-2.5 h-2.5 text-amber-300/80" />
             <span>{lighting}</span>
           </button>
+          <label
+            title={`Tone-mapping exposure: ${exposure.toFixed(2)}`}
+            className="h-6 px-1.5 rounded-md border border-white/10 bg-white/[0.03] font-mono text-[9.5px] text-zinc-400 inline-flex items-center gap-1"
+          >
+            <span>EV</span>
+            <input
+              type="range"
+              aria-label="Viewport exposure"
+              min={0.3}
+              max={2.5}
+              step={0.05}
+              value={exposure}
+              onChange={(e) => setExposure(clampExposure(Number(e.target.value)))}
+              className="w-12 accent-[var(--ui-accent)] cursor-pointer"
+            />
+          </label>
         </div>
       </div>
 
@@ -1412,6 +1949,23 @@ export function GameModelViewer({
               <span>Audit {audit.grade}</span>
             </button>
           )}
+          {morphTargets.length > 0 && (
+            <button
+              type="button"
+              data-testid="game-model-morphs-toggle"
+              onClick={() => setMorphsOpen((o) => !o)}
+              aria-pressed={morphsOpen}
+              title="Inspect and scrub morph targets / blendshapes"
+              className={`h-6 px-2 rounded-md border font-mono text-[10px] inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                morphsOpen
+                  ? 'border-[rgba(var(--ui-accent-rgb),0.55)] bg-[rgba(var(--ui-accent-rgb),0.18)] text-white'
+                  : 'border-white/10 bg-white/[0.03] text-zinc-300 hover:text-white'
+              }`}
+            >
+              <Sliders className="w-2.5 h-2.5" />
+              <span>Shapes ({morphTargets.length})</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => sceneApiRef.current?.setCameraPreset('hero')}
@@ -1432,6 +1986,30 @@ export function GameModelViewer({
           >
             <Camera className="w-2.5 h-2.5" />
             <span>Snap</span>
+          </button>
+          <button
+            type="button"
+            data-testid="game-model-record-webm"
+            onClick={handleToggleRecording}
+            aria-pressed={recording}
+            title={recording ? 'Stop recording and save .webm video' : 'Record 30fps WebM turntable video'}
+            className={`h-6 px-2 rounded-md border font-mono text-[10px] inline-flex items-center gap-1 transition-colors cursor-pointer ${
+              recording
+                ? 'border-rose-400/60 bg-rose-500/25 text-rose-100'
+                : 'border-white/10 bg-white/[0.03] hover:bg-white/[0.08] text-zinc-300 hover:text-white'
+            }`}
+          >
+            {recording ? (
+              <>
+                <Square className="w-2.5 h-2.5 fill-current" />
+                <span>Stop</span>
+              </>
+            ) : (
+              <>
+                <Video className="w-2.5 h-2.5" />
+                <span>Rec</span>
+              </>
+            )}
           </button>
           <button
             type="button"
@@ -1479,6 +2057,91 @@ export function GameModelViewer({
           )}
         </div>
       </div>
+
+      {/* Interactive Section Clipping Plane Bar */}
+      {sliceEnabled && (
+        <div
+          data-testid="game-model-slice-bar"
+          className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 border-t border-fuchsia-400/20 bg-fuchsia-950/20"
+        >
+          <div className="flex items-center gap-1.5">
+            <Scissors className="w-3 h-3 text-fuchsia-300" />
+            <span className="font-mono text-[10px] text-fuchsia-200 uppercase">Section Slice</span>
+            <div className="flex items-center gap-0.5 ml-1">
+              {(['y', 'x', 'z'] as const).map((ax) => (
+                <button
+                  key={ax}
+                  type="button"
+                  onClick={() => setSliceAxis(ax)}
+                  className={`h-5 px-1.5 rounded border font-mono text-[9.5px] uppercase cursor-pointer transition-colors ${
+                    sliceAxis === ax
+                      ? 'border-fuchsia-400/60 bg-fuchsia-500/25 text-white'
+                      : 'border-white/10 bg-white/[0.03] text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  {ax}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="flex items-center gap-2 flex-1 max-w-[240px]">
+            <input
+              type="range"
+              aria-label="Section slice height"
+              min={2}
+              max={98}
+              step={1}
+              value={slicePercent}
+              onChange={(e) => setSlicePercent(Number(e.target.value))}
+              className="flex-1 accent-fuchsia-400 cursor-pointer"
+            />
+            <span className="font-mono text-[10px] text-fuchsia-200 tabular-nums w-8 text-right">
+              {slicePercent}%
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* Collapsible Morph Targets / Blendshapes Drawer */}
+      {morphsOpen && morphTargets.length > 0 && (
+        <div
+          data-testid="game-model-morph-drawer"
+          className="max-h-[170px] overflow-y-auto cyber-scroll border-t border-white/[0.07] bg-[#090C13] px-2.5 py-2 space-y-1.5"
+        >
+          <div className="flex items-center justify-between pb-0.5">
+            <span className="font-mono text-[9.5px] uppercase tracking-wider text-zinc-500">
+              Morph Targets / Blendshapes ({morphTargets.length})
+            </span>
+            <button
+              type="button"
+              onClick={() => sceneApiRef.current?.resetMorphWeights()}
+              className="font-mono text-[10px] text-[var(--ui-accent-soft)] hover:text-white cursor-pointer"
+            >
+              Reset all
+            </button>
+          </div>
+          {morphTargets.map((mt) => (
+            <div key={mt.name} className="flex items-center gap-2">
+              <span className="font-mono text-[10px] text-zinc-300 truncate w-28 shrink-0" title={mt.name}>
+                {mt.name}
+              </span>
+              <input
+                type="range"
+                aria-label={`Blendshape ${mt.name}`}
+                min={0}
+                max={1}
+                step={0.01}
+                value={mt.value}
+                onChange={(e) => sceneApiRef.current?.setMorphWeight(mt.name, Number(e.target.value))}
+                className="flex-1 accent-[var(--ui-accent)] cursor-pointer"
+              />
+              <span className="font-mono text-[9.5px] text-zinc-400 tabular-nums w-9 text-right">
+                {Math.round(mt.value * 100)}%
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* Collapsible Scene Graph / Mesh Hierarchy Panel */}
       {meshTreeOpen && meshNodes.length > 0 && (

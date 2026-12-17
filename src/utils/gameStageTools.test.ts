@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {
   auditModelBudget,
   buildOptimizationPrompt,
+  clampExposure,
   clampSplitRatio,
+  computeMeasure3D,
   computeContactSheetLayout,
   computeSpriteFrameRect,
   formatTextureChannelLabel,
@@ -12,6 +14,8 @@ import {
   TURNAROUND_VIEWS,
   computeWaveformPeaks,
   formatAudioTimestamp,
+  formatSampledPixel,
+  stepVideoFrameTime,
   guessSpriteGrid,
   pickDefaultComparePartner,
 } from './gameStageTools';
@@ -189,4 +193,30 @@ test('texture channel isolation helpers cycle RGB -> R -> G -> B -> A -> RGB and
   for (const ch of ['r', 'g', 'b', 'a'] as const) {
     assert.equal(TEXTURE_CHANNEL_MATRIX[ch].trim().split(/\s+/).length, 20);
   }
+});
+
+test('computeMeasure3D calculates Euclidean distance in cm/m and clampExposure stays in [0.3, 2.5]', () => {
+  const short = computeMeasure3D({ x: 0, y: 0, z: 0 }, { x: 0.3, y: 0.4, z: 0 });
+  assert.ok(Math.abs(short.distance - 0.5) < 1e-6);
+  assert.equal(short.label, '50.0 cm');
+
+  const long = computeMeasure3D({ x: 0, y: 0, z: 0 }, { x: 1, y: 2, z: 2 });
+  assert.ok(Math.abs(long.distance - 3) < 1e-6);
+  assert.equal(long.label, '3.00 m');
+
+  assert.equal(clampExposure(-1), 0.3);
+  assert.equal(clampExposure(9), 2.5);
+  assert.equal(clampExposure(1.25), 1.25);
+});
+
+test('formatSampledPixel formats RGBA bytes to #RRGGBB and alphaPct, and stepVideoFrameTime clamps safely', () => {
+  const px = formatSampledPixel(12.8, 4.2, 255, 16, 128, 128);
+  assert.equal(px.x, 12);
+  assert.equal(px.y, 4);
+  assert.equal(px.hex, '#FF1080');
+  assert.equal(px.alphaPct, 50);
+
+  assert.equal(stepVideoFrameTime(0, -1, 10, 30), 0);
+  assert.ok(Math.abs(stepVideoFrameTime(1, 1, 10, 30) - (1 + 1 / 30)) < 1e-3);
+  assert.equal(stepVideoFrameTime(9.99, 2, 10, 30), 10);
 });

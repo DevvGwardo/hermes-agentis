@@ -21,8 +21,13 @@ import {
   Loader2,
   Maximize2,
   Music,
+  Camera,
+  MessageSquarePlus,
+  Pipette,
   Play,
   Plus,
+  SkipBack,
+  SkipForward,
   Repeat,
   RotateCcw,
   Search,
@@ -43,8 +48,11 @@ import {
   type ThreadAssetItem,
 } from '../utils/threadAssets';
 import {
+  formatSampledPixel,
   formatTextureChannelLabel,
   nextTextureChannel,
+  stepVideoFrameTime,
+  type SampledPixelInfo,
   pickDefaultComparePartner,
   TEXTURE_CHANNEL_MATRIX,
   type TextureChannelMode,
@@ -176,6 +184,11 @@ export function ThreadMediaSidebar({
   const [checkerboard, setCheckerboard] = useState(false);
   const [tilePreview, setTilePreview] = useState(false);
   const [textureChannel, setTextureChannel] = useState<TextureChannelMode>('rgb');
+  const [eyedropperOn, setEyedropperOn] = useState(false);
+  const [sampledPixel, setSampledPixel] = useState<SampledPixelInfo | null>(null);
+  const [copiedHex, setCopiedHex] = useState(false);
+  const [sentVideoFrame, setSentVideoFrame] = useState(false);
+  const samplerCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [imgDims, setImgDims] = useState<{ w: number; h: number } | null>(null);
   const [compareMode, setCompareMode] = useState(false);
   const [compareBeforeKey, setCompareBeforeKey] = useState<string | null>(null);
@@ -361,6 +374,8 @@ export function ThreadMediaSidebar({
     if (!activeItem || activeItem.kind !== 'image') {
       setSpriteMode(false);
       setTextureChannel('rgb');
+      setSampledPixel(null);
+      samplerCanvasRef.current = null;
     }
     if (!compareBeforeItem) {
       setCompareMode(false);
@@ -506,6 +521,86 @@ export function ThreadMediaSidebar({
       sizeBytes: file.sizeBytes,
     });
     setPanelTab('stage');
+  };
+
+  const sampleImageAtEvent = useCallback(
+    (e: React.MouseEvent<HTMLImageElement>) => {
+      if (!eyedropperOn) return null;
+      const img = e.currentTarget;
+      const nw = img.naturalWidth;
+      const nh = img.naturalHeight;
+      if (nw <= 0 || nh <= 0) return null;
+      const rect = img.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return null;
+      const relX = Math.max(0, Math.min(0.9999, (e.clientX - rect.left) / rect.width));
+      const relY = Math.max(0, Math.min(0.9999, (e.clientY - rect.top) / rect.height));
+      const px = Math.floor(relX * nw);
+      const py = Math.floor(relY * nh);
+
+      let canvas = samplerCanvasRef.current;
+      if (!canvas || canvas.width !== nw || canvas.height !== nh) {
+        canvas = document.createElement('canvas');
+        canvas.width = nw;
+        canvas.height = nh;
+        const cctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (!cctx) return null;
+        try {
+          cctx.drawImage(img, 0, 0, nw, nh);
+          samplerCanvasRef.current = canvas;
+        } catch {
+          return null;
+        }
+      }
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) return null;
+      try {
+        const data = ctx.getImageData(px, py, 1, 1).data;
+        const info = formatSampledPixel(px, py, data[0], data[1], data[2], data[3]);
+        setSampledPixel(info);
+        return info;
+      } catch {
+        return null;
+      }
+    },
+    [eyedropperOn]
+  );
+
+  const handleStepVideoFrame = (deltaFrames: number) => {
+    const vid = videoRef.current;
+    if (!vid) return;
+    vid.pause();
+    vid.currentTime = stepVideoFrameTime(vid.currentTime, deltaFrames, vid.duration, 30);
+  };
+
+  const handleGrabVideoFrame = async (downloadOnly = false) => {
+    const vid = videoRef.current;
+    if (!vid || vid.videoWidth <= 0 || vid.videoHeight <= 0 || !activeItem) return;
+    const canvas = document.createElement('canvas');
+    canvas.width = vid.videoWidth;
+    canvas.height = vid.videoHeight;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    try {
+      ctx.drawImage(vid, 0, 0, canvas.width, canvas.height);
+      const dataUrl = canvas.toDataURL('image/png');
+      const stem = activeItem.filename.replace(/\.[^.]+$/, '') || 'video';
+      const tsTag = Math.round(vid.currentTime * 100);
+      const frameName = `${stem}-frame-${tsTag}.png`;
+      if (downloadOnly || !onSendSnapshotToChat) {
+        const a = document.createElement('a');
+        a.href = dataUrl;
+        a.download = frameName;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        return;
+      }
+      await onSendSnapshotToChat(dataUrl, frameName);
+      setSentVideoFrame(true);
+      window.setTimeout(() => setSentVideoFrame(false), 1600);
+    } catch {
+      // ignore cross-origin taint errors
+    }
   };
 
   const stepPrev = () => {
@@ -1272,6 +1367,25 @@ export function ThreadMediaSidebar({
                           </button>
                           <button
                             type="button"
+                            data-testid="stage-eyedropper-toggle"
+                            onClick={() => {
+                              setEyedropperOn((on) => {
+                                if (on) setSampledPixel(null);
+                                return !on;
+                              });
+                            }}
+                            aria-pressed={eyedropperOn}
+                            title="Pixel Eyedropper: hover to inspect #HEX / RGBA, click to copy hex"
+                            className={`w-6 h-6 rounded-md inline-flex items-center justify-center transition-colors cursor-pointer ${
+                              eyedropperOn
+                                ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/45'
+                                : 'text-zinc-400 hover:text-white hover:bg-white/[0.08]'
+                            }`}
+                          >
+                            <Pipette className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => void handleCopyImage()}
                             title="Copy image to clipboard"
                             className="w-6 h-6 rounded-md text-zinc-400 hover:text-white hover:bg-white/[0.08] inline-flex items-center justify-center transition-colors cursor-pointer"
@@ -1412,6 +1526,21 @@ export function ThreadMediaSidebar({
                               {textureChannel === 'a' ? 'Alpha' : `${textureChannel.toUpperCase()} ch`}
                             </span>
                           )}
+                          {eyedropperOn && sampledPixel && (
+                            <span
+                              data-testid="stage-eyedropper-hud"
+                              className="px-1.5 py-0.5 rounded bg-black/85 border border-cyan-400/45 font-mono text-[10px] text-zinc-100 inline-flex items-center gap-1.5 tabular-nums"
+                            >
+                              <span
+                                style={{ backgroundColor: sampledPixel.hex }}
+                                className="w-2.5 h-2.5 rounded-xs border border-white/30 shrink-0"
+                              />
+                              <span>{copiedHex ? `${sampledPixel.hex} ✓` : sampledPixel.hex}</span>
+                              <span className="text-zinc-400">
+                                α{sampledPixel.alphaPct}% ({sampledPixel.x},{sampledPixel.y})
+                              </span>
+                            </span>
+                          )}
                         </div>
                       )}
 
@@ -1442,20 +1571,40 @@ export function ThreadMediaSidebar({
                         <img
                           src={activeSrc}
                           alt={activeItem.alt}
+                          crossOrigin="anonymous"
                           style={{
                             ...(pixelated ? { imageRendering: 'pixelated' } : {}),
                             ...(textureChannel !== 'rgb' ? { filter: `url(#hermes-ch-${textureChannel})` } : {}),
                           }}
                           onLoad={(e) => {
                             const el = e.currentTarget;
+                            samplerCanvasRef.current = null;
                             if (el.naturalWidth > 0 && el.naturalHeight > 0) {
                               setImgDims({ w: el.naturalWidth, h: el.naturalHeight });
                             }
                           }}
                           onError={() => markFailed(activeItem.key)}
-                          onClick={() => setZoomed((z) => !z)}
+                          onMouseMove={(e) => {
+                            if (eyedropperOn) sampleImageAtEvent(e);
+                          }}
+                          onClick={(e) => {
+                            if (eyedropperOn) {
+                              const info = sampleImageAtEvent(e);
+                              if (info) {
+                                void navigator.clipboard?.writeText(info.hex);
+                                setCopiedHex(true);
+                                window.setTimeout(() => setCopiedHex(false), 1200);
+                              }
+                              return;
+                            }
+                            setZoomed((z) => !z);
+                          }}
                           className={
-                            zoomed
+                            eyedropperOn
+                              ? zoomed
+                                ? 'max-w-none max-h-none block cursor-crosshair'
+                                : 'w-full max-h-[360px] object-contain block cursor-crosshair'
+                              : zoomed
                               ? 'max-w-none max-h-none block cursor-zoom-out'
                               : 'w-full max-h-[360px] object-contain block cursor-zoom-in'
                           }
@@ -1490,22 +1639,44 @@ export function ThreadMediaSidebar({
                         playsInline
                         className="w-full max-h-[340px] bg-black block"
                       />
-                      <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-t border-white/[0.07] bg-[#0B0E16]">
-                        <button
-                          type="button"
-                          onClick={() => setMediaLoop((l) => !l)}
-                          aria-pressed={mediaLoop}
-                          className={`h-6 px-2 rounded-md border font-mono text-[10px] inline-flex items-center gap-1 cursor-pointer transition-colors ${
-                            mediaLoop
-                              ? 'border-violet-400/45 bg-violet-500/18 text-violet-100'
-                              : 'border-white/10 bg-white/[0.03] text-zinc-400 hover:text-white'
-                          }`}
-                        >
-                          <Repeat className="w-3 h-3" />
-                          <span>Loop</span>
-                        </button>
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 px-2.5 py-1.5 border-t border-white/[0.07] bg-[#0B0E16]">
                         <div className="flex items-center gap-1">
-                          {[0.5, 1, 1.5, 2].map((r) => (
+                          <button
+                            type="button"
+                            onClick={() => setMediaLoop((l) => !l)}
+                            aria-pressed={mediaLoop}
+                            className={`h-6 px-2 rounded-md border font-mono text-[10px] inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                              mediaLoop
+                                ? 'border-violet-400/45 bg-violet-500/18 text-violet-100'
+                                : 'border-white/10 bg-white/[0.03] text-zinc-400 hover:text-white'
+                            }`}
+                          >
+                            <Repeat className="w-3 h-3" />
+                            <span>Loop</span>
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="game-video-step-back"
+                            onClick={() => handleStepVideoFrame(-1)}
+                            title="Step back 1 frame (-1/30s)"
+                            className="h-6 px-1.5 rounded-md border border-white/10 bg-white/[0.03] hover:bg-white/[0.08] font-mono text-[10px] text-zinc-300 hover:text-white inline-flex items-center gap-0.5 cursor-pointer transition-colors"
+                          >
+                            <SkipBack className="w-2.5 h-2.5" />
+                            <span>-1f</span>
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="game-video-step-fwd"
+                            onClick={() => handleStepVideoFrame(1)}
+                            title="Step forward 1 frame (+1/30s)"
+                            className="h-6 px-1.5 rounded-md border border-white/10 bg-white/[0.03] hover:bg-white/[0.08] font-mono text-[10px] text-zinc-300 hover:text-white inline-flex items-center gap-0.5 cursor-pointer transition-colors"
+                          >
+                            <span>+1f</span>
+                            <SkipForward className="w-2.5 h-2.5" />
+                          </button>
+                        </div>
+                        <div className="flex items-center gap-1">
+                          {[0.25, 0.5, 1, 1.5, 2].map((r) => (
                             <button
                               key={r}
                               type="button"
@@ -1519,6 +1690,34 @@ export function ThreadMediaSidebar({
                               {r}x
                             </button>
                           ))}
+                          <button
+                            type="button"
+                            data-testid="game-video-send-frame"
+                            onClick={(e) => void handleGrabVideoFrame(e.shiftKey)}
+                            title={
+                              onSendSnapshotToChat
+                                ? 'Attach current video frame to chat for Hermes (Shift+click to download PNG)'
+                                : 'Download current video frame as PNG'
+                            }
+                            className="h-6 px-2 rounded-md border border-emerald-400/35 bg-emerald-500/14 hover:bg-emerald-500/24 font-mono text-[10px] text-emerald-200 hover:text-white inline-flex items-center gap-1 cursor-pointer transition-colors"
+                          >
+                            {sentVideoFrame ? (
+                              <>
+                                <Check className="w-2.5 h-2.5" />
+                                <span>Sent</span>
+                              </>
+                            ) : onSendSnapshotToChat ? (
+                              <>
+                                <MessageSquarePlus className="w-2.5 h-2.5" />
+                                <span>Frame</span>
+                              </>
+                            ) : (
+                              <>
+                                <Camera className="w-2.5 h-2.5" />
+                                <span>Frame</span>
+                              </>
+                            )}
+                          </button>
                         </div>
                       </div>
                     </div>
