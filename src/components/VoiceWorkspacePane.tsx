@@ -32,6 +32,9 @@ import {
   Activity,
   Image as ImageIcon,
   ImagePlus,
+  Box,
+  Music,
+  Film,
 } from 'lucide-react';
 import type {
   ApprovalCard,
@@ -107,11 +110,18 @@ import { ThreadMessageContent, renderHighlightedText } from './ThreadMessageCont
 import { ThreadImageGallery } from './ThreadImageGallery';
 import { ThreadMediaSidebar } from './ThreadMediaSidebar';
 import {
-  collectThreadMedia,
   extractMessageImages,
-  formatAttachedImageMarkdown,
   type ChatImageItem,
 } from '../utils/threadImages';
+import {
+  classifyAssetExtension,
+  collectThreadAssets,
+  extractAssetExtension,
+  extractMessageGameAssets,
+  formatAttachedAssetMarkdown,
+  type ChatAssetItem,
+  type GameAssetKind,
+} from '../utils/threadAssets';
 import { ThreadTaskBanner } from './ThreadTaskBanner';
 import { ThreadTraceTree } from './ThreadTraceTree';
 import { ThreadTurnMinimap } from './ThreadTurnMinimap';
@@ -296,7 +306,7 @@ export function VoiceWorkspacePane({
   const [tick, setTick] = useState(0);
   const [input, setInput] = useState('');
   const [pendingImages, setPendingImages] = useState<
-    Array<{ id: string; filename: string; path: string; previewUrl: string }>
+    Array<{ id: string; filename: string; path: string; previewUrl: string; kind: GameAssetKind }>
   >([]);
   const [uploadingImages, setUploadingImages] = useState(false);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
@@ -485,21 +495,22 @@ export function VoiceWorkspacePane({
     [entries, activeChannel]
   );
 
-  const threadMedia = useMemo(() => collectThreadMedia(scopedEntries), [scopedEntries]);
+  const threadMedia = useMemo(() => collectThreadAssets(scopedEntries), [scopedEntries]);
 
   useEffect(() => {
     setSelectedMediaKey(null);
-    setMediaSidebarOpen(false);
   }, [activeChannel]);
-
-  useEffect(() => {
-    if (threadMedia.items.length === 0 && mediaSidebarOpen) {
-      setMediaSidebarOpen(false);
-    }
-  }, [threadMedia.items.length, mediaSidebarOpen]);
 
   const openMediaStageForImage = (img: ChatImageItem) => {
     setSelectedMediaKey(img.key);
+    setMediaSidebarOpen(true);
+    if (threadTasksOpen) {
+      hideThreadTasks();
+    }
+  };
+
+  const openMediaStageForAsset = (asset: ChatAssetItem) => {
+    setSelectedMediaKey(asset.key);
     setMediaSidebarOpen(true);
     if (threadTasksOpen) {
       hideThreadTasks();
@@ -1029,18 +1040,30 @@ export function VoiceWorkspacePane({
   );
 
   const uploadImageFiles = async (fileList: FileList | File[]) => {
-    const imageFiles = Array.from(fileList)
-      .filter((f) => f.type.startsWith('image/'))
+    const supportedFiles = Array.from(fileList)
+      .filter((f) => {
+        if (f.type.startsWith('image/') || f.type.startsWith('audio/') || f.type.startsWith('video/')) {
+          return true;
+        }
+        const ext = extractAssetExtension(f.name || '');
+        return classifyAssetExtension(ext) !== null;
+      })
       .slice(0, Math.max(0, 8 - pendingImages.length));
-    if (imageFiles.length === 0) return;
+    if (supportedFiles.length === 0) return;
     setUploadingImages(true);
     try {
-      const uploaded: Array<{ id: string; filename: string; path: string; previewUrl: string }> = [];
-      for (const file of imageFiles) {
+      const uploaded: Array<{
+        id: string;
+        filename: string;
+        path: string;
+        previewUrl: string;
+        kind: GameAssetKind;
+      }> = [];
+      for (const file of supportedFiles) {
         const dataUri = await new Promise<string>((resolve, reject) => {
           const reader = new FileReader();
           reader.onload = () => resolve(String(reader.result || ''));
-          reader.onerror = () => reject(new Error('Failed to read image'));
+          reader.onerror = () => reject(new Error('Failed to read asset'));
           reader.readAsDataURL(file);
         }).catch(() => '');
         if (!dataUri) continue;
@@ -1049,20 +1072,25 @@ export function VoiceWorkspacePane({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             filename: file.name || 'pasted-image.png',
-            mimeType: file.type || 'image/png',
+            mimeType: file.type || 'application/octet-stream',
             dataBase64: dataUri,
           }),
         }).catch(() => null);
         if (!resp?.ok) continue;
         const payload = (await resp.json().catch(() => null)) as
-          | { path?: string; filename?: string; previewUrl?: string }
+          | { path?: string; filename?: string; previewUrl?: string; kind?: GameAssetKind }
           | null;
         if (payload?.path && payload?.previewUrl) {
+          const inferredKind =
+            payload.kind ||
+            classifyAssetExtension(extractAssetExtension(file.name || '')) ||
+            'image';
           uploaded.push({
             id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-            filename: payload.filename || file.name || 'image.png',
+            filename: payload.filename || file.name || 'asset',
             path: payload.path,
             previewUrl: payload.previewUrl,
+            kind: inferredKind,
           });
         }
       }
@@ -1078,7 +1106,7 @@ export function VoiceWorkspacePane({
     const trimmed = input.trim();
     if (!trimmed && pendingImages.length === 0) return;
     const attachmentLines = pendingImages.map((img) =>
-      formatAttachedImageMarkdown(img.filename, img.path)
+      formatAttachedAssetMarkdown(img.filename, img.path, img.kind)
     );
     const combined = [trimmed, ...attachmentLines].filter(Boolean).join('\n');
     setInput('');
@@ -1352,11 +1380,23 @@ export function VoiceWorkspacePane({
                 key={img.id}
                 className="group/chip relative flex items-center gap-2 rounded-lg border border-white/12 bg-black/45 p-1 pr-2 max-w-[200px]"
               >
-                <img
-                  src={img.previewUrl}
-                  alt={img.filename}
-                  className="w-9 h-9 rounded-md object-cover bg-black/60 shrink-0"
-                />
+                {img.kind === 'image' ? (
+                  <img
+                    src={img.previewUrl}
+                    alt={img.filename}
+                    className="w-9 h-9 rounded-md object-cover bg-black/60 shrink-0"
+                  />
+                ) : (
+                  <div className="w-9 h-9 rounded-md border border-cyan-400/30 bg-cyan-500/12 text-cyan-200 flex items-center justify-center shrink-0">
+                    {img.kind === '3d' ? (
+                      <Box className="w-4 h-4" />
+                    ) : img.kind === 'audio' ? (
+                      <Music className="w-4 h-4 text-amber-200" />
+                    ) : (
+                      <Film className="w-4 h-4 text-violet-200" />
+                    )}
+                  </div>
+                )}
                 <span className="font-mono text-[10.5px] text-zinc-200 truncate">
                   {img.filename}
                 </span>
@@ -1383,7 +1423,7 @@ export function VoiceWorkspacePane({
         <input
           ref={fileInputRef}
           type="file"
-          accept="image/*"
+          accept=".glb,.gltf,.obj,.stl,.wav,.mp3,.ogg,.flac,.m4a,.mp4,.webm,.mov,image/*"
           multiple
           className="hidden"
           onChange={(e) => {
@@ -2567,26 +2607,30 @@ export function VoiceWorkspacePane({
                     </div>
 
                     <div className="flex items-center gap-2.5 shrink-0 text-[11px] text-zinc-400">
-                      {threadMedia.items.length > 0 && (
-                        <button
-                          type="button"
-                          data-testid="thread-media-toggle"
-                          aria-pressed={mediaSidebarOpen}
-                          onClick={toggleMediaSidebar}
-                          title="Open right-side media stage"
-                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border transition-colors cursor-pointer ${
-                            mediaSidebarOpen
-                              ? 'border-[rgba(var(--ui-accent-rgb),0.55)] bg-[rgba(var(--ui-accent-rgb),0.16)] text-white'
-                              : 'border-white/10 bg-white/[0.03] text-zinc-300 hover:text-white hover:border-white/20'
-                          }`}
-                        >
+                      <button
+                        type="button"
+                        data-testid="thread-media-toggle"
+                        aria-pressed={mediaSidebarOpen}
+                        onClick={toggleMediaSidebar}
+                        title="Open right-side Game Dev Stage (3D GLB, textures, audio, workspace files)"
+                        className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border transition-colors cursor-pointer ${
+                          mediaSidebarOpen
+                            ? 'border-[rgba(var(--ui-accent-rgb),0.55)] bg-[rgba(var(--ui-accent-rgb),0.16)] text-white'
+                            : 'border-white/10 bg-white/[0.03] text-zinc-300 hover:text-white hover:border-white/20'
+                        }`}
+                      >
+                        {threadMedia.countsByKind['3d'] > 0 || threadMedia.items.length === 0 ? (
+                          <Box className="w-3 h-3 text-[var(--ui-accent-soft)]" />
+                        ) : (
                           <ImageIcon className="w-3 h-3 text-[var(--ui-accent-soft)]" />
-                          <span>Media</span>
+                        )}
+                        <span>Stage</span>
+                        {threadMedia.items.length > 0 && (
                           <span className="font-mono text-[10px] text-zinc-400 tabular-nums">
                             {threadMedia.items.length}
                           </span>
-                        </button>
-                      )}
+                        )}
+                      </button>
                       <ThreadTaskBanner
                         variant="thread-trigger"
                         sidebarMode={isDesktopLg}
@@ -3110,6 +3154,7 @@ export function VoiceWorkspacePane({
 
                       if (isUser) {
                         const userImages = isCommandTurn ? [] : extractMessageImages(entry.text);
+                        const userGameAssets = isCommandTurn ? [] : extractMessageGameAssets(entry.text);
                         return (
                           <div
                             key={entry.id}
@@ -3137,6 +3182,28 @@ export function VoiceWorkspacePane({
                                   <p className="whitespace-pre-wrap break-words">
                                     {renderHighlightedText(entry.text, activeHighlightQuery)}
                                   </p>
+                                  {userGameAssets.length > 0 && (
+                                    <div className="mt-2 flex flex-wrap gap-1.5">
+                                      {userGameAssets.map((asset) => (
+                                        <button
+                                          key={asset.key}
+                                          type="button"
+                                          onClick={() => openMediaStageForAsset(asset)}
+                                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-cyan-400/30 bg-cyan-500/12 hover:bg-cyan-500/22 font-mono text-[11px] text-cyan-100 transition-colors cursor-pointer"
+                                        >
+                                          {asset.kind === '3d' ? (
+                                            <Box className="w-3.5 h-3.5" />
+                                          ) : asset.kind === 'audio' ? (
+                                            <Music className="w-3.5 h-3.5 text-amber-200" />
+                                          ) : (
+                                            <Film className="w-3.5 h-3.5 text-violet-200" />
+                                          )}
+                                          <span className="truncate max-w-[180px]">{asset.filename}</span>
+                                          <ArrowUpRight className="w-3 h-3 opacity-80" />
+                                        </button>
+                                      ))}
+                                    </div>
+                                  )}
                                   {userImages.length > 0 && (
                                     <ThreadImageGallery
                                       images={userImages}
@@ -3225,10 +3292,12 @@ export function VoiceWorkspacePane({
                         >
                           <ThreadMessageContent
                             text={entry.text}
+                            entryId={entry.id}
                             animateDecode={!entry.id.startsWith('init-') && !entry.streaming}
                             isErrorDiagnostic={isErrorDiagnostic}
                             highlightQuery={activeHighlightQuery}
                             onSelectImage={openMediaStageForImage}
+                            onSelectAsset={openMediaStageForAsset}
                           />
                           {isErrorDiagnostic && (
                             <div className="flex flex-wrap items-center gap-2 pt-0.5">
@@ -3432,8 +3501,8 @@ export function VoiceWorkspacePane({
             {isThreadSplitLayout && composerDock}
           </div>
 
-          {/* Dedicated Right Media Stage (Split on wide desktop, Overlay drawer on narrower viewports) */}
-          {mediaSidebarOpen && threadMedia.items.length > 0 && (
+          {/* Dedicated Right Game Dev Stage (Split on wide desktop, Overlay drawer on narrower viewports) */}
+          {mediaSidebarOpen && (
             <ThreadMediaSidebar
               items={threadMedia.items}
               groups={threadMedia.groups}
@@ -3441,6 +3510,24 @@ export function VoiceWorkspacePane({
               overlayMode={!isDesktopLg || threadTasksDockMode === 'overlay'}
               onSelectKey={(key) => setSelectedMediaKey(key)}
               onClose={() => setMediaSidebarOpen(false)}
+              onAttachAssetToChat={(asset) => {
+                setPendingImages((prev) => {
+                  if (prev.some((p) => p.path === asset.path)) return prev;
+                  return [
+                    ...prev,
+                    {
+                      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                      filename: asset.filename,
+                      path: asset.path,
+                      previewUrl: asset.previewUrl,
+                      kind: asset.kind,
+                    },
+                  ].slice(0, 8);
+                });
+              }}
+              onDropAssetFiles={(files) => {
+                void uploadImageFiles(files);
+              }}
               onJumpToEntry={(entryId) => {
                 const el = entryDomRefs.current.get(entryId);
                 if (el) {
