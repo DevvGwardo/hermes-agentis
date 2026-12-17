@@ -252,6 +252,8 @@ export function GameModelViewer({
   const [showGrid, setShowGrid] = useState(true);
   const [showAxes, setShowAxes] = useState(false);
   const [showBBox, setShowBBox] = useState(false);
+  const [showSkeleton, setShowSkeleton] = useState(false);
+  const [boneCount, setBoneCount] = useState(0);
   const [autoRotate, setAutoRotate] = useState(false);
   const [lighting, setLighting] = useState<LightingPreset>('studio');
   const [sentSnap, setSentSnap] = useState(false);
@@ -260,12 +262,15 @@ export function GameModelViewer({
   const [activeClipIdx, setActiveClipIdx] = useState(0);
   const [playingAnim, setPlayingAnim] = useState(true);
   const [animSpeed, setAnimSpeed] = useState(1);
+  const [animTime, setAnimTime] = useState(0);
+  const [animDuration, setAnimDuration] = useState(0);
 
   const stateRef = useRef({
     shadingMode,
     showGrid,
     showAxes,
     showBBox,
+    showSkeleton,
     autoRotate,
     lighting,
     activeClipIdx,
@@ -277,6 +282,7 @@ export function GameModelViewer({
     showGrid,
     showAxes,
     showBBox,
+    showSkeleton,
     autoRotate,
     lighting,
     activeClipIdx,
@@ -288,6 +294,7 @@ export function GameModelViewer({
     setCameraPreset: (preset: CameraPreset) => void;
     applyVisualFlags: () => void;
     selectClip: (idx: number) => void;
+    seekAnim: (timeSec: number) => void;
     captureDataUrl: () => string;
     toggleMeshVisibility: (uuid: string) => void;
     showAllMeshes: () => void;
@@ -295,7 +302,7 @@ export function GameModelViewer({
 
   useEffect(() => {
     sceneApiRef.current?.applyVisualFlags();
-  }, [shadingMode, showGrid, showAxes, showBBox, autoRotate, lighting]);
+  }, [shadingMode, showGrid, showAxes, showBBox, showSkeleton, autoRotate, lighting]);
 
   useEffect(() => {
     sceneApiRef.current?.selectClip(activeClipIdx);
@@ -313,6 +320,9 @@ export function GameModelViewer({
     setMaterialNodes([]);
     setClipNames([]);
     setActiveClipIdx(0);
+    setBoneCount(0);
+    setAnimTime(0);
+    setAnimDuration(0);
 
     const width = Math.max(container.clientWidth, 240);
     const height = Math.max(container.clientHeight, 220);
@@ -408,6 +418,7 @@ export function GameModelViewer({
     scene.add(axesHelper);
 
     let boxHelper: THREE.BoxHelper | null = null;
+    let skeletonHelper: THREE.SkeletonHelper | null = null;
     let loadedRoot: THREE.Object3D | null = null;
     let mixer: THREE.AnimationMixer | null = null;
     let clips: THREE.AnimationClip[] = [];
@@ -460,6 +471,7 @@ export function GameModelViewer({
       gridHelper.visible = s.showGrid;
       axesHelper.visible = s.showAxes;
       if (boxHelper) boxHelper.visible = s.showBBox;
+      if (skeletonHelper) skeletonHelper.visible = s.showSkeleton;
       controls.autoRotate = s.autoRotate;
       controls.autoRotateSpeed = 2.2;
 
@@ -543,8 +555,20 @@ export function GameModelViewer({
       if (currentAction) {
         currentAction.stop();
       }
-      currentAction = mixer.clipAction(clips[safeIdx]);
+      const clip = clips[safeIdx];
+      currentAction = mixer.clipAction(clip);
       currentAction.reset().play();
+      setAnimDuration(clip.duration || 0);
+      setAnimTime(0);
+    };
+
+    const seekAnim = (timeSec: number) => {
+      if (!mixer || !currentAction) return;
+      const dur = currentAction.getClip().duration || 0;
+      const clamped = Math.max(0, Math.min(dur, timeSec));
+      currentAction.time = clamped;
+      mixer.update(0);
+      setAnimTime(clamped);
     };
 
     const captureDataUrl = () => {
@@ -572,6 +596,7 @@ export function GameModelViewer({
       setCameraPreset: fitCamera,
       applyVisualFlags,
       selectClip,
+      seekAnim,
       captureDataUrl,
       toggleMeshVisibility,
       showAllMeshes,
@@ -645,6 +670,17 @@ export function GameModelViewer({
       boxHelper = new THREE.BoxHelper(root, 0x38bdf8);
       boxHelper.visible = stateRef.current.showBBox;
       scene.add(boxHelper);
+
+      let bonesFound = 0;
+      root.traverse((obj) => {
+        if ((obj as THREE.Bone).isBone) bonesFound += 1;
+      });
+      setBoneCount(bonesFound);
+      if (bonesFound > 0) {
+        skeletonHelper = new THREE.SkeletonHelper(root);
+        skeletonHelper.visible = stateRef.current.showSkeleton;
+        scene.add(skeletonHelper);
+      }
 
       const sphere = new THREE.Sphere();
       new THREE.Box3().setFromObject(root).getBoundingSphere(sphere);
@@ -789,12 +825,21 @@ export function GameModelViewer({
 
     const clock = new THREE.Clock();
     let rafId = 0;
+    let animUiAcc = 0;
     const animate = () => {
       if (disposed) return;
       rafId = window.requestAnimationFrame(animate);
       const dt = Math.min(clock.getDelta(), 0.1);
       if (mixer && stateRef.current.playingAnim) {
         mixer.update(dt * stateRef.current.animSpeed);
+        if (currentAction) {
+          animUiAcc += dt;
+          if (animUiAcc >= 0.065) {
+            animUiAcc = 0;
+            const dur = currentAction.getClip().duration || 0;
+            setAnimTime(dur > 0 ? currentAction.time % dur : currentAction.time);
+          }
+        }
       }
       controls.update();
       renderer.render(scene, camera);
@@ -817,6 +862,10 @@ export function GameModelViewer({
       if (boxHelper) {
         scene.remove(boxHelper);
         boxHelper.geometry.dispose();
+      }
+      if (skeletonHelper) {
+        scene.remove(skeletonHelper);
+        skeletonHelper.geometry.dispose();
       }
       if (loadedRoot) {
         scene.remove(loadedRoot);
@@ -1016,6 +1065,22 @@ export function GameModelViewer({
           >
             BBox
           </button>
+          {boneCount > 0 && (
+            <button
+              type="button"
+              data-testid="game-model-bones-toggle"
+              onClick={() => setShowSkeleton((sk) => !sk)}
+              aria-pressed={showSkeleton}
+              title={`Toggle skeleton rig overlay (${boneCount} bones)`}
+              className={`h-6 px-1.5 rounded-md border font-mono text-[10px] transition-colors cursor-pointer ${
+                showSkeleton
+                  ? 'border-emerald-400/55 bg-emerald-500/20 text-emerald-100'
+                  : 'border-white/10 bg-white/[0.03] text-zinc-400 hover:text-white'
+              }`}
+            >
+              Rig ({boneCount})
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setAutoRotate((r) => !r)}
@@ -1306,6 +1371,29 @@ export function GameModelViewer({
               </button>
             ))}
           </div>
+        </div>
+      )}
+      {clipNames.length > 0 && animDuration > 0 && (
+        <div
+          data-testid="game-model-anim-scrubber"
+          className="px-2.5 py-1 border-t border-white/[0.05] bg-black/40 flex items-center gap-2"
+        >
+          <span className="font-mono text-[9.5px] text-zinc-400 tabular-nums shrink-0">
+            {animTime.toFixed(2)}s / {animDuration.toFixed(2)}s
+          </span>
+          <input
+            type="range"
+            min={0}
+            max={animDuration}
+            step={0.01}
+            value={Math.min(animTime, animDuration)}
+            onChange={(e) => {
+              setPlayingAnim(false);
+              sceneApiRef.current?.seekAnim(Number(e.target.value));
+            }}
+            aria-label="Scrub 3D animation timeline"
+            className="flex-1 accent-[var(--ui-accent)] cursor-pointer h-1.5"
+          />
         </div>
       )}
     </div>
