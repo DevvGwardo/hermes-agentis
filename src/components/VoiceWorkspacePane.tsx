@@ -3528,6 +3528,42 @@ export function VoiceWorkspacePane({
               onDropAssetFiles={(files) => {
                 void uploadImageFiles(files);
               }}
+              onSendSnapshotToChat={async (dataUri, filename) => {
+                try {
+                  const resp = await fetch('/api/hermes/uploads', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      filename,
+                      mimeType: 'image/png',
+                      dataBase64: dataUri,
+                    }),
+                  });
+                  if (!resp.ok) return;
+                  const payload = (await resp.json().catch(() => null)) as
+                    | { path?: string; filename?: string; previewUrl?: string }
+                    | null;
+                  const savedPath = payload?.path;
+                  const savedPreviewUrl = payload?.previewUrl;
+                  if (savedPath && savedPreviewUrl) {
+                    const savedFilename = payload?.filename || filename;
+                    setPendingImages((prev) =>
+                      [
+                        ...prev,
+                        {
+                          id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                          filename: savedFilename,
+                          path: savedPath,
+                          previewUrl: savedPreviewUrl,
+                          kind: 'image' as GameAssetKind,
+                        },
+                      ].slice(0, 8)
+                    );
+                  }
+                } catch {
+                  // ignore snapshot upload error
+                }
+              }}
               onJumpToEntry={(entryId) => {
                 const el = entryDomRefs.current.get(entryId);
                 if (el) {

@@ -423,3 +423,62 @@ export function collectThreadAssets(
     countsByKind,
   };
 }
+
+/**
+ * Encodes a UTF-8 string into URL-safe base64 without padding (works in both Browser and Node).
+ */
+export function encodeBase64UrlUtf8(input: string): string {
+  const bytes = new TextEncoder().encode(input);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  const b64 =
+    typeof btoa === 'function'
+      ? btoa(binary)
+      : Buffer.from(bytes).toString('base64');
+  return b64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+/**
+ * Builds a path-scoped local asset URL (`/api/hermes/local-dir/<encodedDir>/<filename>`)
+ * so multi-file `.gltf` (external `.bin` + textures) and `.obj` + `.mtl` assets resolve
+ * sibling relative URLs cleanly in Three.js loaders.
+ */
+export function buildLocalDirAssetUrl(localPath: string): string | null {
+  const cleaned = normalizeLocalImagePath(localPath);
+  if (!cleaned || cleaned.includes('\0')) return null;
+  const lastSlash = Math.max(cleaned.lastIndexOf('/'), cleaned.lastIndexOf('\\'));
+  if (lastSlash === -1) return null;
+  const dir = cleaned.slice(0, lastSlash) || '/';
+  const filename = cleaned.slice(lastSlash + 1);
+  if (!filename) return null;
+  return `/api/hermes/local-dir/${encodeBase64UrlUtf8(dir)}/${encodeURIComponent(filename)}`;
+}
+
+/**
+ * Validates and normalizes a local dev-server or HTTPS URL for the Live Game Preview tab.
+ * Accepts bare ports (`5173`), host:port (`localhost:5173`), or full `http(s)://` URLs.
+ * Rejects unsafe schemes (`javascript:`, `file:`, `data:`).
+ */
+export function normalizeLivePreviewUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/^(?:javascript|vbscript|data|file):/i.test(trimmed)) return null;
+
+  let candidate = trimmed;
+  if (/^:?(\d{2,5})$/.test(candidate)) {
+    const port = candidate.replace(/^:/, '');
+    candidate = `http://localhost:${port}`;
+  } else if (!/^https?:\/\//i.test(candidate)) {
+    candidate = `http://${candidate}`;
+  }
+
+  try {
+    const u = new URL(candidate);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    return u.toString();
+  } catch {
+    return null;
+  }
+}

@@ -10,6 +10,10 @@ import {
   ExternalLink,
   Film,
   FolderOpen,
+  Globe,
+  Monitor,
+  Radio,
+  Smartphone,
   Grid2X2,
   Image as ImageIcon,
   Layers,
@@ -31,6 +35,7 @@ import {
   classifyAssetExtension,
   extractAssetExtension,
   formatFileSize,
+  normalizeLivePreviewUrl,
   withAssetCacheBust,
   type GameAssetKind,
   type ThreadAssetItem,
@@ -63,6 +68,7 @@ interface ThreadMediaSidebarProps {
     previewUrl: string;
   }) => void;
   onDropAssetFiles?: (files: FileList | File[]) => void;
+  onSendSnapshotToChat?: (dataUri: string, filename: string) => Promise<void> | void;
 }
 
 function formatOrdinal(n: number): string {
@@ -132,8 +138,16 @@ export function ThreadMediaSidebar({
   onJumpToEntry,
   onAttachAssetToChat,
   onDropAssetFiles,
+  onSendSnapshotToChat,
 }: ThreadMediaSidebarProps) {
-  const [panelTab, setPanelTab] = useState<'stage' | 'files'>('stage');
+  const [panelTab, setPanelTab] = useState<'stage' | 'live' | 'files'>('stage');
+  const [autoWatch, setAutoWatch] = useState(true);
+  const [justAutoReloaded, setJustAutoReloaded] = useState(false);
+  const [liveUrlInput, setLiveUrlInput] = useState('http://localhost:5173');
+  const [liveUrl, setLiveUrl] = useState('http://localhost:5173/');
+  const [liveNonce, setLiveNonce] = useState(0);
+  const [liveViewport, setLiveViewport] = useState<'fill' | '16:9' | 'mobile'>('fill');
+  const [liveFullscreen, setLiveFullscreen] = useState(false);
   const [activeKind, setActiveKind] = useState<GameAssetKind | 'all'>('all');
   const [activeGroup, setActiveGroup] = useState<string>('all');
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -263,6 +277,36 @@ export function ThreadMediaSidebar({
   useEffect(() => {
     setImgDims(null);
   }, [activeItem?.key]);
+
+  // Real-time SSE file watcher for local game assets (auto-reloads on disk save)
+  useEffect(() => {
+    if (
+      !autoWatch ||
+      panelTab !== 'stage' ||
+      !activeItem?.isLocalFile ||
+      !activeItem.rawSource ||
+      typeof EventSource === 'undefined'
+    ) {
+      return;
+    }
+    const es = new EventSource(
+      `/api/hermes/watch-asset?path=${encodeURIComponent(activeItem.rawSource)}`
+    );
+    let flashTimer: number | null = null;
+    const onChanged = () => {
+      setFailedKeys({});
+      setReloadNonce((n) => n + 1);
+      setJustAutoReloaded(true);
+      if (flashTimer) window.clearTimeout(flashTimer);
+      flashTimer = window.setTimeout(() => setJustAutoReloaded(false), 1800);
+    };
+    es.addEventListener('changed', onChanged);
+    return () => {
+      es.removeEventListener('changed', onChanged);
+      es.close();
+      if (flashTimer) window.clearTimeout(flashTimer);
+    };
+  }, [autoWatch, panelTab, activeItem?.isLocalFile, activeItem?.rawSource]);
 
   const activeSrc =
     activeItem && activeItem.src
@@ -510,6 +554,19 @@ export function ThreadMediaSidebar({
               </button>
               <button
                 type="button"
+                data-testid="stage-tab-live"
+                onClick={() => setPanelTab('live')}
+                className={`px-2 py-1 rounded-md font-mono text-[10.5px] inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                  panelTab === 'live'
+                    ? 'bg-[rgba(var(--ui-accent-rgb),0.22)] text-white'
+                    : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                <Globe className="w-3 h-3" />
+                <span>Live</span>
+              </button>
+              <button
+                type="button"
                 data-testid="stage-tab-files"
                 onClick={() => setPanelTab('files')}
                 className={`px-2 py-1 rounded-md font-mono text-[10.5px] inline-flex items-center gap-1 transition-colors cursor-pointer ${
@@ -572,6 +629,139 @@ export function ThreadMediaSidebar({
             </button>
           </div>
         </div>
+
+        {/* ===================== LIVE DEV SERVER PREVIEW TAB ===================== */}
+        {panelTab === 'live' && (
+          <div data-testid="game-live-server-tab" className="flex-1 min-h-0 flex flex-col overflow-hidden">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const norm = normalizeLivePreviewUrl(liveUrlInput);
+                if (norm) {
+                  setLiveUrl(norm);
+                  setLiveUrlInput(norm);
+                  setLiveNonce((n) => n + 1);
+                }
+              }}
+              className="p-3 border-b border-white/[0.07] space-y-2 shrink-0 bg-black/20"
+            >
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={liveUrlInput}
+                  onChange={(e) => setLiveUrlInput(e.target.value)}
+                  placeholder="http://localhost:5173 or port (e.g. 5173)"
+                  aria-label="Live game dev server URL"
+                  className="flex-1 min-w-0 h-8 rounded-lg border border-white/12 bg-[#0D111A] px-2.5 font-mono text-[11px] text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-[var(--ui-accent)]"
+                />
+                <button
+                  type="submit"
+                  className="h-8 px-2.5 rounded-lg border border-[rgba(var(--ui-accent-rgb),0.45)] bg-[rgba(var(--ui-accent-rgb),0.16)] hover:bg-[rgba(var(--ui-accent-rgb),0.26)] font-mono text-[11px] text-white cursor-pointer transition-colors shrink-0"
+                >
+                  Go
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLiveNonce((n) => n + 1)}
+                  title="Reload live game viewport"
+                  className="h-8 w-8 rounded-lg border border-white/10 bg-white/[0.03] hover:bg-white/[0.09] text-zinc-300 hover:text-white inline-flex items-center justify-center cursor-pointer shrink-0"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                </button>
+                <a
+                  href={liveUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="Open dev server in new tab"
+                  className="h-8 w-8 rounded-lg border border-white/10 bg-white/[0.03] hover:bg-white/[0.09] text-zinc-300 hover:text-white inline-flex items-center justify-center shrink-0"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setLiveFullscreen(true)}
+                  title="Fullscreen live game viewport"
+                  className="h-8 w-8 rounded-lg border border-white/10 bg-white/[0.03] hover:bg-white/[0.09] text-zinc-300 hover:text-white inline-flex items-center justify-center cursor-pointer shrink-0"
+                >
+                  <Maximize2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <div className="flex flex-wrap items-center gap-1">
+                  {[
+                    { label: ':5173 Vite', url: 'http://localhost:5173/' },
+                    { label: ':3000', url: 'http://localhost:3000/' },
+                    { label: ':8080', url: 'http://localhost:8080/' },
+                    { label: ':4173', url: 'http://localhost:4173/' },
+                  ].map((preset) => (
+                    <button
+                      key={preset.url}
+                      type="button"
+                      onClick={() => {
+                        setLiveUrlInput(preset.url);
+                        setLiveUrl(preset.url);
+                        setLiveNonce((n) => n + 1);
+                      }}
+                      className={`px-2 py-0.5 rounded-md border font-mono text-[10px] cursor-pointer transition-colors ${
+                        liveUrl === preset.url
+                          ? 'border-[rgba(var(--ui-accent-rgb),0.55)] bg-[rgba(var(--ui-accent-rgb),0.18)] text-white'
+                          : 'border-white/10 bg-white/[0.03] text-zinc-300 hover:text-white'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="inline-flex items-center gap-1">
+                  {(
+                    [
+                      { id: 'fill', label: 'Fill', icon: Monitor },
+                      { id: '16:9', label: '16:9', icon: null },
+                      { id: 'mobile', label: 'Mobile', icon: Smartphone },
+                    ] as const
+                  ).map((vp) => {
+                    const Icon = vp.icon;
+                    return (
+                      <button
+                        key={vp.id}
+                        type="button"
+                        onClick={() => setLiveViewport(vp.id)}
+                        className={`px-1.5 py-0.5 rounded border font-mono text-[10px] inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                          liveViewport === vp.id
+                            ? 'border-[rgba(var(--ui-accent-rgb),0.55)] bg-[rgba(var(--ui-accent-rgb),0.18)] text-white'
+                            : 'border-white/10 bg-white/[0.03] text-zinc-400 hover:text-white'
+                        }`}
+                      >
+                        {Icon && <Icon className="w-2.5 h-2.5" />}
+                        <span>{vp.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </form>
+
+            <div className="flex-1 min-h-0 bg-[#05070B] flex items-center justify-center p-2 overflow-auto cyber-scroll">
+              <div
+                className={
+                  liveViewport === 'mobile'
+                    ? 'w-[375px] h-[680px] max-w-full max-h-full rounded-2xl border border-white/15 overflow-hidden bg-black shadow-2xl'
+                    : liveViewport === '16:9'
+                    ? 'w-full aspect-video max-h-full rounded-xl border border-white/12 overflow-hidden bg-black shadow-xl'
+                    : 'w-full h-full rounded-lg border border-white/10 overflow-hidden bg-black'
+                }
+              >
+                <iframe
+                  key={`${liveUrl}-${liveNonce}`}
+                  title="Live Local Game Dev Server"
+                  src={liveUrl}
+                  allow="autoplay; fullscreen; gamepad; pointer-lock"
+                  className="w-full h-full border-0 block"
+                />
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* ===================== WORKSPACE FILES BROWSER TAB ===================== */}
         {panelTab === 'files' && (
@@ -854,6 +1044,29 @@ export function ThreadMediaSidebar({
                     </div>
 
                     <div className="flex items-center gap-1 shrink-0">
+                      {activeItem.isLocalFile && (
+                        <button
+                          type="button"
+                          data-testid="stage-auto-watch-toggle"
+                          onClick={() => setAutoWatch((w) => !w)}
+                          aria-pressed={autoWatch}
+                          title={
+                            autoWatch
+                              ? 'Auto-reload ON: updates automatically when saved on disk'
+                              : 'Auto-reload OFF: click to watch file changes'
+                          }
+                          className={`h-6 px-1.5 rounded-md border font-mono text-[9.5px] inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                            justAutoReloaded
+                              ? 'border-emerald-400/60 bg-emerald-500/25 text-emerald-100'
+                              : autoWatch
+                              ? 'border-emerald-400/35 bg-emerald-500/12 text-emerald-200'
+                              : 'border-white/10 bg-white/[0.03] text-zinc-400 hover:text-white'
+                          }`}
+                        >
+                          <Radio className="w-2.5 h-2.5" />
+                          <span>{justAutoReloaded ? 'Updated' : 'Live'}</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={handleReload}
@@ -962,9 +1175,12 @@ export function ThreadMediaSidebar({
                   {activeItem.kind === '3d' && (
                     <GameModelViewer
                       src={activeSrc}
+                      rawSource={activeItem.rawSource}
+                      isLocalFile={activeItem.isLocalFile}
                       filename={activeItem.filename}
                       extension={activeItem.extension}
                       reloadNonce={reloadNonce}
+                      onSendSnapshotToChat={onSendSnapshotToChat}
                     />
                   )}
 
@@ -1419,9 +1635,12 @@ export function ThreadMediaSidebar({
             >
               <GameModelViewer
                 src={activeSrc}
+                rawSource={activeItem.rawSource}
+                isLocalFile={activeItem.isLocalFile}
                 filename={activeItem.filename}
                 extension={activeItem.extension}
                 reloadNonce={reloadNonce}
+                onSendSnapshotToChat={onSendSnapshotToChat}
                 className="[&>div:first-child]:h-[76vh]"
               />
             </div>
@@ -1474,6 +1693,43 @@ export function ThreadMediaSidebar({
               {activeItem.index > 0 ? `${formatOrdinal(activeItem.index)} ` : ''}
               {activeItem.filename} — {activeItem.rawSource}
             </span>
+          </div>
+        </div>
+      )}
+      {/* Fullscreen Live Dev Server Modal */}
+      {liveFullscreen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Fullscreen live preview: ${liveUrl}`}
+          onClick={() => setLiveFullscreen(false)}
+          className="fixed inset-0 z-50 bg-black/90 backdrop-blur-md flex flex-col items-center justify-center p-4 sm:p-6"
+        >
+          <button
+            type="button"
+            aria-label="Close fullscreen live preview"
+            onClick={() => setLiveFullscreen(false)}
+            className="fixed top-4 right-4 z-50 w-9 h-9 rounded-full border border-white/15 bg-black/70 hover:bg-black text-white inline-flex items-center justify-center cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-6xl h-[86vh] rounded-xl border border-white/15 overflow-hidden bg-black shadow-2xl"
+          >
+            <iframe
+              key={`fs-${liveUrl}-${liveNonce}`}
+              title="Fullscreen Live Game Dev Server"
+              src={liveUrl}
+              allow="autoplay; fullscreen; gamepad; pointer-lock"
+              className="w-full h-full border-0 block"
+            />
+          </div>
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="mt-2 font-mono text-xs text-zinc-400"
+          >
+            {liveUrl}
           </div>
         </div>
       )}

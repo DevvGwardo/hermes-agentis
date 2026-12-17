@@ -7,6 +7,8 @@ import {
   extractMessagePlayablePreviews,
   formatAttachedAssetMarkdown,
   formatFileSize,
+  buildLocalDirAssetUrl,
+  normalizeLivePreviewUrl,
   resolveGameAssetItem,
 } from './threadAssets';
 
@@ -144,4 +146,28 @@ test('formatAttachedAssetMarkdown and formatFileSize format cleanly', () => {
   assert.equal(formatFileSize(512), '512 B');
   assert.equal(formatFileSize(2048), '2.0 KB');
   assert.equal(formatFileSize(3 * 1024 * 1024), '3.00 MB');
+});
+
+test('buildLocalDirAssetUrl builds path-scoped URLs for multi-file GLTF and OBJ assets', () => {
+  const unixUrl = buildLocalDirAssetUrl('/home/dev/models/ship.gltf');
+  assert.ok(unixUrl);
+  assert.ok(unixUrl.startsWith('/api/hermes/local-dir/'));
+  assert.ok(unixUrl.endsWith('/ship.gltf'));
+
+  const winUrl = buildLocalDirAssetUrl('C:\\Game Assets\\Ships\\brig.obj');
+  assert.ok(winUrl);
+  assert.ok(winUrl.startsWith('/api/hermes/local-dir/'));
+  assert.ok(winUrl.endsWith('/brig.obj'));
+
+  assert.equal(buildLocalDirAssetUrl('barefile.gltf'), null);
+});
+
+test('normalizeLivePreviewUrl normalizes localhost ports and blocks unsafe schemes', () => {
+  assert.equal(normalizeLivePreviewUrl('5173'), 'http://localhost:5173/');
+  assert.equal(normalizeLivePreviewUrl(':3000'), 'http://localhost:3000/');
+  assert.equal(normalizeLivePreviewUrl('localhost:8080/game'), 'http://localhost:8080/game');
+  assert.equal(normalizeLivePreviewUrl('https://play.example.com'), 'https://play.example.com/');
+  assert.equal(normalizeLivePreviewUrl('javascript:alert(1)'), null);
+  assert.equal(normalizeLivePreviewUrl('file:///etc/passwd'), null);
+  assert.equal(normalizeLivePreviewUrl(''), null);
 });

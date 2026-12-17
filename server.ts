@@ -1897,6 +1897,179 @@ async function createServer() {
     res.sendFile(resolvedPath);
   });
 
+  app.get("/api/hermes/local-dir/:encodedDir/*", (req, res) => {
+    const encodedDir = typeof req.params.encodedDir === "string" ? req.params.encodedDir : "";
+    const relRaw = typeof (req.params as Record<string, string>)[0] === "string" ? (req.params as Record<string, string>)[0] : "";
+    if (!encodedDir || !relRaw || relRaw.includes("\0")) {
+      res.status(400).json({ error: "Missing directory or file path" });
+      return;
+    }
+
+    let decodedDir = "";
+    try {
+      const b64 = encodedDir.replace(/-/g, "+").replace(/_/g, "/");
+      const pad = b64.length % 4 === 0 ? "" : "=".repeat(4 - (b64.length % 4));
+      decodedDir = Buffer.from(b64 + pad, "base64").toString("utf8");
+    } catch {
+      res.status(400).json({ error: "Invalid directory encoding" });
+      return;
+    }
+
+    const normalizedDir = resolveLocalFilesystemPath(decodedDir);
+    const baseCandidates = path.isAbsolute(normalizedDir)
+      ? [path.resolve(normalizedDir)]
+      : [
+          path.resolve(process.cwd(), normalizedDir),
+          path.resolve(os.homedir(), ".hermes", normalizedDir),
+        ];
+
+    const ext = path.extname(relRaw).toLowerCase();
+    const mime = LOCAL_ASSET_MIME[ext];
+    if (!mime) {
+      res.status(403).json({ error: "Unsupported sibling asset file type" });
+      return;
+    }
+
+    let resolvedPath: string | null = null;
+    let resolvedStat: fs.Stats | null = null;
+    for (const baseDir of baseCandidates) {
+      const candidate = path.resolve(baseDir, relRaw);
+      const baseWithSep = baseDir.endsWith(path.sep) ? baseDir : `${baseDir}${path.sep}`;
+      if (candidate !== baseDir && !candidate.startsWith(baseWithSep)) {
+        continue;
+      }
+      try {
+        const st = fs.statSync(candidate);
+        if (st.isFile() && st.size <= MAX_LOCAL_ASSET_BYTES) {
+          resolvedPath = candidate;
+          resolvedStat = st;
+          break;
+        }
+      } catch {
+        // try next candidate
+      }
+    }
+
+    if (!resolvedPath || !resolvedStat) {
+      res.status(404).json({ error: "Sibling asset file not found" });
+      return;
+    }
+
+    const etag = `W/"${resolvedStat.size}-${Math.trunc(resolvedStat.mtimeMs)}"`;
+    res.setHeader("ETag", etag);
+    res.setHeader("Cache-Control", "no-cache");
+    if (req.headers["if-none-match"] === etag) {
+      res.status(304).end();
+      return;
+    }
+
+    res.setHeader("Content-Type", mime);
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    if (ext === ".svg") {
+      res.setHeader("Content-Security-Policy", "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'");
+    }
+    res.sendFile(resolvedPath);
+  });
+
+  app.get("/api/hermes/watch-asset", (req, res) => {
+    const rawParam = typeof req.query.path === "string" ? req.query.path.trim() : "";
+    if (!rawParam || rawParam.includes("\0")) {
+      res.status(400).json({ error: "Missing or invalid asset path" });
+      return;
+    }
+
+    const normalized = resolveLocalFilesystemPath(rawParam);
+    const ext = path.extname(normalized).toLowerCase();
+    if (!LOCAL_ASSET_MIME[ext]) {
+      res.status(403).json({ error: "Unsupported file type for asset watch" });
+      return;
+    }
+
+    const candidates = path.isAbsolute(normalized)
+      ? [path.resolve(normalized)]
+      : [
+          path.resolve(process.cwd(), normalized),
+          path.resolve(os.homedir(), ".hermes", normalized),
+        ];
+
+    let targetPath: string | null = null;
+    let lastSig = "";
+    for (const candidate of candidates) {
+      try {
+        const st = fs.statSync(candidate);
+        if (st.isFile()) {
+          targetPath = candidate;
+          lastSig = `${st.size}-${Math.trunc(st.mtimeMs)}`;
+          break;
+        }
+      } catch {
+        // try next
+      }
+    }
+
+    if (!targetPath) {
+      res.status(404).json({ error: "Asset file not found" });
+      return;
+    }
+
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Connection", "keep-alive");
+    res.flushHeaders?.();
+    res.write(`event: ready\ndata: ${JSON.stringify({ path: targetPath })}\n\n`);
+
+    const parentDir = path.dirname(targetPath);
+    const baseLower = path.basename(targetPath).toLowerCase();
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    let watcher: fs.FSWatcher | null = null;
+
+    const checkAndEmit = () => {
+      if (!targetPath || res.writableEnded || res.destroyed) return;
+      try {
+        const st = fs.statSync(targetPath);
+        if (!st.isFile()) return;
+        const sig = `${st.size}-${Math.trunc(st.mtimeMs)}`;
+        if (sig !== lastSig) {
+          lastSig = sig;
+          res.write(
+            `event: changed\ndata: ${JSON.stringify({ mtimeMs: Math.trunc(st.mtimeMs), size: st.size })}\n\n`
+          );
+        }
+      } catch {
+        // file may be mid-write/rename; next event will catch it
+      }
+    };
+
+    try {
+      watcher = fs.watch(parentDir, (_eventType, filename) => {
+        if (filename && String(filename).toLowerCase() !== baseLower) return;
+        if (debounceTimer) clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(checkAndEmit, 220);
+      });
+      watcher.on("error", () => {
+        // ignore transient watcher errors
+      });
+    } catch {
+      // fallback: client can still reload manually
+    }
+
+    const heartbeat = setInterval(() => {
+      if (!res.writableEnded && !res.destroyed) {
+        res.write(": ping\n\n");
+      }
+    }, 25_000);
+
+    req.on("close", () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      clearInterval(heartbeat);
+      try {
+        watcher?.close();
+      } catch {
+        // ignore close errors
+      }
+    });
+  });
+
   app.get("/api/hermes/asset-dir", (req, res) => {
     const rawDir = typeof req.query.dir === "string" ? req.query.dir.trim() : "";
     if (rawDir.includes("\0")) {
