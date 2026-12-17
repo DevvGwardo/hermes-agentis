@@ -77,6 +77,7 @@ interface ThreadMediaSidebarProps {
   onDropAssetFiles?: (files: FileList | File[]) => void;
   externalShader?: { code: string; nonce: number } | null;
   onSendSnapshotToChat?: (dataUri: string, filename: string) => Promise<void> | void;
+  onPrefillPrompt?: (prompt: string) => void;
 }
 
 function formatOrdinal(n: number): string {
@@ -148,6 +149,7 @@ export function ThreadMediaSidebar({
   onDropAssetFiles,
   externalShader,
   onSendSnapshotToChat,
+  onPrefillPrompt,
 }: ThreadMediaSidebarProps) {
   const [panelTab, setPanelTab] = useState<'stage' | 'live' | 'shader' | 'files'>('stage');
   const [autoWatch, setAutoWatch] = useState(true);
@@ -1324,6 +1326,7 @@ export function ThreadMediaSidebar({
                       extension={activeItem.extension}
                       reloadNonce={reloadNonce}
                       onSendSnapshotToChat={onSendSnapshotToChat}
+                      onPrefillPrompt={onPrefillPrompt}
                     />
                   )}
 
