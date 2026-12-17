@@ -16,6 +16,7 @@ import {
   Layers,
   Loader2,
   MessageSquarePlus,
+  Palette,
   Pause,
   Play,
   RefreshCw,
@@ -27,7 +28,32 @@ import { buildLocalDirAssetUrl, withAssetCacheBust } from '../utils/threadAssets
 
 export type LightingPreset = 'studio' | 'sunset' | 'night' | 'unlit';
 export type CameraPreset = 'hero' | 'front' | 'side' | 'top';
-export type ShadingMode = 'pbr' | 'normals' | 'clay' | 'uv' | 'wire-overlay';
+export type ShadingMode =
+  | 'pbr'
+  | 'normals'
+  | 'clay'
+  | 'uv'
+  | 'wire-overlay'
+  | 'albedo'
+  | 'roughness'
+  | 'metalness'
+  | 'emissive';
+
+export type PbrChannelMode = 'albedo' | 'roughness' | 'metalness' | 'emissive';
+
+export interface MaterialChannelSlot {
+  label: string;
+  resolution?: string;
+}
+
+export interface MaterialNodeInfo {
+  uuid: string;
+  name: string;
+  colorHex: string | null;
+  roughness: number | null;
+  metalness: number | null;
+  channels: MaterialChannelSlot[];
+}
 
 export interface ModelStats {
   triangles: number;
@@ -108,6 +134,78 @@ function createUvCheckerTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+function formatTextureRes(tex: unknown): string | undefined {
+  if (!tex || typeof tex !== 'object') return undefined;
+  const img = (tex as { image?: { width?: number; height?: number } }).image;
+  if (!img || typeof img.width !== 'number' || typeof img.height !== 'number') return undefined;
+  if (img.width <= 0 || img.height <= 0) return undefined;
+  return img.width === img.height ? `${img.width}²` : `${img.width}×${img.height}`;
+}
+
+function inspectMaterialNode(mat: THREE.Material, fallbackIdx: number): MaterialNodeInfo {
+  const std = mat as THREE.MeshStandardMaterial;
+  const channels: MaterialChannelSlot[] = [];
+  const slots: Array<[string, unknown]> = [
+    ['Albedo', std.map],
+    ['Normal', std.normalMap],
+    ['Rough', std.roughnessMap],
+    ['Metal', std.metalnessMap],
+    ['AO', std.aoMap],
+    ['Emissive', std.emissiveMap],
+  ];
+  for (const [label, tex] of slots) {
+    if (tex) {
+      channels.push({ label, resolution: formatTextureRes(tex) });
+    }
+  }
+  return {
+    uuid: mat.uuid,
+    name: mat.name || `Material ${fallbackIdx}`,
+    colorHex: std.color instanceof THREE.Color ? `#${std.color.getHexString()}` : null,
+    roughness: typeof std.roughness === 'number' ? std.roughness : null,
+    metalness: typeof std.metalness === 'number' ? std.metalness : null,
+    channels,
+  };
+}
+
+function createChannelOverrideMaterial(
+  orig: THREE.Material,
+  mode: PbrChannelMode
+): THREE.MeshBasicMaterial {
+  const std = orig as THREE.MeshStandardMaterial;
+  if (mode === 'albedo') {
+    return new THREE.MeshBasicMaterial({
+      color: std.color instanceof THREE.Color ? std.color.clone() : new THREE.Color(0xffffff),
+      map: std.map ?? null,
+      side: orig.side,
+      transparent: orig.transparent,
+      opacity: orig.opacity,
+      alphaTest: orig.alphaTest,
+    });
+  }
+  if (mode === 'roughness') {
+    const r = typeof std.roughness === 'number' ? std.roughness : 0.5;
+    return new THREE.MeshBasicMaterial({
+      color: std.roughnessMap ? new THREE.Color(0xffffff) : new THREE.Color(r, r, r),
+      map: std.roughnessMap ?? null,
+      side: orig.side,
+    });
+  }
+  if (mode === 'metalness') {
+    const m = typeof std.metalness === 'number' ? std.metalness : 0.0;
+    return new THREE.MeshBasicMaterial({
+      color: std.metalnessMap ? new THREE.Color(0xffffff) : new THREE.Color(m, m, m),
+      map: std.metalnessMap ?? null,
+      side: orig.side,
+    });
+  }
+  return new THREE.MeshBasicMaterial({
+    color: std.emissive instanceof THREE.Color ? std.emissive.clone() : new THREE.Color(0x000000),
+    map: std.emissiveMap ?? null,
+    side: orig.side,
+  });
+}
+
 function disposeObject3D(root: THREE.Object3D): void {
   root.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
@@ -147,6 +245,8 @@ export function GameModelViewer({
   const [stats, setStats] = useState<ModelStats | null>(null);
   const [meshNodes, setMeshNodes] = useState<MeshNodeInfo[]>([]);
   const [meshTreeOpen, setMeshTreeOpen] = useState(false);
+  const [materialNodes, setMaterialNodes] = useState<MaterialNodeInfo[]>([]);
+  const [materialsOpen, setMaterialsOpen] = useState(false);
 
   const [shadingMode, setShadingMode] = useState<ShadingMode>('pbr');
   const [showGrid, setShowGrid] = useState(true);
@@ -210,6 +310,7 @@ export function GameModelViewer({
     setError(null);
     setStats(null);
     setMeshNodes([]);
+    setMaterialNodes([]);
     setClipNames([]);
     setActiveClipIdx(0);
 
@@ -315,6 +416,23 @@ export function GameModelViewer({
     let frameCenterY = 0.75;
 
     const originalMaterials = new Map<THREE.Mesh, THREE.Material | THREE.Material[]>();
+    const channelOverrideCache = new Map<string, THREE.MeshBasicMaterial>();
+
+    const getChannelMat = (
+      orig: THREE.Material | THREE.Material[],
+      mode: PbrChannelMode
+    ): THREE.Material | THREE.Material[] => {
+      const resolveOne = (m: THREE.Material) => {
+        const key = `${m.uuid}:${mode}`;
+        let cached = channelOverrideCache.get(key);
+        if (!cached) {
+          cached = createChannelOverrideMaterial(m, mode);
+          channelOverrideCache.set(key, cached);
+        }
+        return cached;
+      };
+      return Array.isArray(orig) ? orig.map(resolveOne) : resolveOne(orig);
+    };
     const wireOverlays: THREE.LineSegments[] = [];
     const meshByUuid = new Map<string, THREE.Mesh>();
 
@@ -402,6 +520,13 @@ export function GameModelViewer({
           mesh.material = clayMat;
         } else if (s.shadingMode === 'uv') {
           mesh.material = uvMat;
+        } else if (
+          s.shadingMode === 'albedo' ||
+          s.shadingMode === 'roughness' ||
+          s.shadingMode === 'metalness' ||
+          s.shadingMode === 'emissive'
+        ) {
+          mesh.material = getChannelMat(origMat, s.shadingMode);
         } else {
           mesh.material = origMat;
         }
@@ -547,8 +672,12 @@ export function GameModelViewer({
         height: size.y,
         depth: size.z,
       };
+      const collectedMaterials = Array.from(matSet).map((m, idx) =>
+        inspectMaterialNode(m, idx + 1)
+      );
       setStats(computedStats);
       setMeshNodes(collectedNodes);
+      setMaterialNodes(collectedMaterials);
       onStatsReady?.(computedStats);
 
       applyVisualFlags();
@@ -693,6 +822,10 @@ export function GameModelViewer({
         scene.remove(loadedRoot);
         disposeObject3D(loadedRoot);
       }
+      for (const cachedMat of channelOverrideCache.values()) {
+        cachedMat.dispose();
+      }
+      channelOverrideCache.clear();
       normalMat.dispose();
       clayMat.dispose();
       uvMat.dispose();
@@ -930,6 +1063,26 @@ export function GameModelViewer({
               </span>
             </button>
           )}
+          {materialNodes.length > 0 && (
+            <button
+              type="button"
+              data-testid="game-model-materials-toggle"
+              onClick={() => setMaterialsOpen((o) => !o)}
+              aria-pressed={materialsOpen}
+              className={`h-6 px-2 rounded-md border font-mono text-[10px] inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                materialsOpen ||
+                shadingMode === 'albedo' ||
+                shadingMode === 'roughness' ||
+                shadingMode === 'metalness' ||
+                shadingMode === 'emissive'
+                  ? 'border-[rgba(var(--ui-accent-rgb),0.55)] bg-[rgba(var(--ui-accent-rgb),0.18)] text-white'
+                  : 'border-white/10 bg-white/[0.03] text-zinc-300 hover:text-white'
+              }`}
+            >
+              <Palette className="w-2.5 h-2.5" />
+              <span>Mats ({materialNodes.length})</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => sceneApiRef.current?.setCameraPreset('hero')}
@@ -1019,6 +1172,89 @@ export function GameModelViewer({
               </span>
             </button>
           ))}
+        </div>
+      )}
+
+      {/* Collapsible PBR Material & Texture Channel Inspector */}
+      {materialsOpen && materialNodes.length > 0 && (
+        <div
+          data-testid="game-model-material-inspector"
+          className="max-h-[190px] overflow-y-auto cyber-scroll border-t border-white/[0.07] bg-[#090C13] px-2.5 py-2 space-y-2"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <span className="font-mono text-[9.5px] uppercase tracking-wider text-zinc-500">
+              PBR Channel Isolate
+            </span>
+            <div className="flex flex-wrap items-center gap-1">
+              {(
+                [
+                  { id: 'pbr', label: 'Lit' },
+                  { id: 'albedo', label: 'Albedo' },
+                  { id: 'roughness', label: 'Rough' },
+                  { id: 'metalness', label: 'Metal' },
+                  { id: 'emissive', label: 'Emissive' },
+                ] as const
+              ).map((ch) => (
+                <button
+                  key={ch.id}
+                  type="button"
+                  onClick={() => setShadingMode(ch.id)}
+                  aria-pressed={shadingMode === ch.id}
+                  className={`h-5 px-1.5 rounded border font-mono text-[9.5px] cursor-pointer transition-colors ${
+                    shadingMode === ch.id
+                      ? 'border-[rgba(var(--ui-accent-rgb),0.55)] bg-[rgba(var(--ui-accent-rgb),0.22)] text-white'
+                      : 'border-white/10 bg-white/[0.03] text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  {ch.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            {materialNodes.map((mat) => (
+              <div
+                key={mat.uuid}
+                className="rounded-md border border-white/[0.07] bg-white/[0.02] px-2 py-1.5 space-y-1"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    {mat.colorHex && (
+                      <span
+                        style={{ backgroundColor: mat.colorHex }}
+                        className="w-3 h-3 rounded-sm border border-white/25 shrink-0"
+                        title={`Base color ${mat.colorHex}`}
+                      />
+                    )}
+                    <span className="font-mono text-[10.5px] text-zinc-200 truncate">
+                      {mat.name}
+                    </span>
+                  </div>
+                  {(mat.roughness !== null || mat.metalness !== null) && (
+                    <span className="font-mono text-[9.5px] text-zinc-400 tabular-nums shrink-0">
+                      {mat.roughness !== null ? `R:${mat.roughness.toFixed(2)}` : ''}
+                      {mat.roughness !== null && mat.metalness !== null ? ' · ' : ''}
+                      {mat.metalness !== null ? `M:${mat.metalness.toFixed(2)}` : ''}
+                    </span>
+                  )}
+                </div>
+                {mat.channels.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1">
+                    {mat.channels.map((slot) => (
+                      <span
+                        key={slot.label}
+                        className="px-1.5 py-0.5 rounded bg-black/45 border border-white/10 font-mono text-[9px] text-zinc-300 tabular-nums"
+                      >
+                        {slot.label}
+                        {slot.resolution ? ` ${slot.resolution}` : ''}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
         </div>
       )}
 

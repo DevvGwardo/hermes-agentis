@@ -91,3 +91,75 @@ export function pickDefaultComparePartner(
   if (idx > 0) return sameKind[idx - 1];
   return sameKind[1] ?? null;
 }
+
+export interface WaveformSummary {
+  peaks: number[];
+  rms: number[];
+  peakLinear: number;
+  peakDbfs: number;
+  clipping: boolean;
+}
+
+/**
+ * Downsamples raw PCM samples into `bucketCount` peak and RMS bars in `[0, 1]`,
+ * plus overall peak dBFS and clipping detection for SFX inspection.
+ */
+export function computeWaveformPeaks(
+  samples: ArrayLike<number>,
+  bucketCount: number
+): WaveformSummary {
+  const count = Math.max(8, Math.min(512, Math.floor(bucketCount) || 96));
+  const len = samples.length;
+  if (len === 0) {
+    return {
+      peaks: new Array<number>(count).fill(0),
+      rms: new Array<number>(count).fill(0),
+      peakLinear: 0,
+      peakDbfs: -96,
+      clipping: false,
+    };
+  }
+
+  const peaks: number[] = new Array<number>(count);
+  const rms: number[] = new Array<number>(count);
+  let globalPeak = 0;
+
+  for (let b = 0; b < count; b += 1) {
+    const start = Math.floor((b * len) / count);
+    const end = Math.max(start + 1, Math.floor(((b + 1) * len) / count));
+    let bucketPeak = 0;
+    let sumSq = 0;
+    let n = 0;
+    for (let i = start; i < end && i < len; i += 1) {
+      const v = Math.abs(samples[i] || 0);
+      if (v > bucketPeak) bucketPeak = v;
+      sumSq += v * v;
+      n += 1;
+    }
+    if (bucketPeak > globalPeak) globalPeak = bucketPeak;
+    peaks[b] = Math.min(1, bucketPeak);
+    rms[b] = Math.min(1, n > 0 ? Math.sqrt(sumSq / n) : 0);
+  }
+
+  const peakDbfs =
+    globalPeak <= 0.000015 ? -96 : Math.max(-96, Math.min(0, 20 * Math.log10(globalPeak)));
+
+  return {
+    peaks,
+    rms,
+    peakLinear: Math.min(1, globalPeak),
+    peakDbfs,
+    clipping: globalPeak >= 0.99,
+  };
+}
+
+/**
+ * Formats an audio timestamp in seconds as `MM:SS.cc` for game SFX inspection.
+ */
+export function formatAudioTimestamp(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '00:00.00';
+  const mins = Math.floor(seconds / 60);
+  const secs = Math.floor(seconds % 60);
+  const cs = Math.floor((seconds - Math.floor(seconds)) * 100);
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${String(cs).padStart(2, '0')}`;
+}
