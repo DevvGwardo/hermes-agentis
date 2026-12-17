@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
-import { ArrowLeftRight, Blend } from 'lucide-react';
+import { ArrowLeftRight, Blend, Link2 } from 'lucide-react';
 import { clampSplitRatio } from '../utils/gameStageTools';
 import { withAssetCacheBust, type ThreadAssetItem } from '../utils/threadAssets';
 import { GameModelViewer, type ModelStats } from './GameModelViewer';
@@ -31,6 +31,10 @@ export function AssetCompareView({
   const [diffBlend, setDiffBlend] = useState(false);
   const [statsBefore, setStatsBefore] = useState<ModelStats | null>(null);
   const [statsAfter, setStatsAfter] = useState<ModelStats | null>(null);
+  const [syncCam, setSyncCam] = useState(true);
+  const [syncToBefore, setSyncToBefore] = useState<{ pos: [number, number, number]; target: [number, number, number]; nonce: number } | null>(null);
+  const [syncToAfter, setSyncToAfter] = useState<{ pos: [number, number, number]; target: [number, number, number]; nonce: number } | null>(null);
+  const camNonceRef = useRef(0);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const draggingRef = useRef(false);
 
@@ -45,11 +49,14 @@ export function AssetCompareView({
     setSplitRatio(clampSplitRatio((clientX - rect.left) / rect.width));
   };
 
-  const triDelta = useMemo(() => {
+  const modelDeltas = useMemo(() => {
     if (!statsBefore || !statsAfter) return null;
-    const diff = statsAfter.triangles - statsBefore.triangles;
-    const sign = diff > 0 ? '+' : '';
-    return `${sign}${diff.toLocaleString()} tris`;
+    const fmt = (diff: number, unit: string) => `${diff > 0 ? '+' : ''}${diff.toLocaleString()} ${unit}`;
+    return {
+      tris: fmt(statsAfter.triangles - statsBefore.triangles, 'tris'),
+      meshes: fmt(statsAfter.meshes - statsBefore.meshes, 'meshes'),
+      mats: fmt(statsAfter.materials - statsBefore.materials, 'mats'),
+    };
   }, [statsBefore, statsAfter]);
 
   const pct = Math.round(splitRatio * 100);
@@ -91,6 +98,23 @@ export function AssetCompareView({
             >
               <Blend className="w-3 h-3" />
               <span>Diff</span>
+            </button>
+          )}
+          {afterItem.kind === '3d' && (
+            <button
+              type="button"
+              data-testid="asset-compare-sync-cam"
+              onClick={() => setSyncCam((s) => !s)}
+              aria-pressed={syncCam}
+              title="Synchronize orbit cameras across Before and After 3D viewports"
+              className={`h-6 px-2 rounded-md border font-mono text-[10px] inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                syncCam
+                  ? 'border-cyan-400/50 bg-cyan-500/20 text-cyan-100'
+                  : 'border-white/10 bg-white/[0.03] text-zinc-400 hover:text-white'
+              }`}
+            >
+              <Link2 className="w-3 h-3" />
+              <span>Sync Cam</span>
             </button>
           )}
           <button
@@ -194,10 +218,19 @@ export function AssetCompareView({
       {/* Side-by-Side 3D Model Compare */}
       {afterItem.kind === '3d' && (
         <div className="flex flex-col">
-          {triDelta && (
-            <div className="px-3 py-1 border-b border-white/[0.06] bg-black/35 flex items-center justify-between font-mono text-[10px]">
+          {modelDeltas && (
+            <div
+              data-testid="asset-compare-deltas"
+              className="px-3 py-1 border-b border-white/[0.06] bg-black/35 flex flex-wrap items-center justify-between gap-2 font-mono text-[10px]"
+            >
               <span className="text-zinc-400">Delta (After vs Before)</span>
-              <span className="text-cyan-200 tabular-nums">{triDelta}</span>
+              <div className="flex items-center gap-2 tabular-nums">
+                <span className="text-cyan-200">{modelDeltas.tris}</span>
+                <span className="text-zinc-500">·</span>
+                <span className="text-zinc-300">{modelDeltas.meshes}</span>
+                <span className="text-zinc-500">·</span>
+                <span className="text-zinc-300">{modelDeltas.mats}</span>
+              </div>
             </div>
           )}
           <div className="grid grid-cols-1 xl:grid-cols-2 divide-y xl:divide-y-0 xl:divide-x divide-white/[0.08]">
@@ -214,6 +247,12 @@ export function AssetCompareView({
                 reloadNonce={reloadNonce}
                 compact
                 onStatsReady={setStatsBefore}
+                syncedCamera={syncCam ? syncToBefore : null}
+                onCameraChange={(pos, target) => {
+                  if (!syncCam) return;
+                  camNonceRef.current += 1;
+                  setSyncToAfter({ pos, target, nonce: camNonceRef.current });
+                }}
               />
             </div>
             <div className="min-w-0">
@@ -230,6 +269,12 @@ export function AssetCompareView({
                 compact
                 onStatsReady={setStatsAfter}
                 onSendSnapshotToChat={onSendSnapshotToChat}
+                syncedCamera={syncCam ? syncToAfter : null}
+                onCameraChange={(pos, target) => {
+                  if (!syncCam) return;
+                  camNonceRef.current += 1;
+                  setSyncToBefore({ pos, target, nonce: camNonceRef.current });
+                }}
               />
             </div>
           </div>

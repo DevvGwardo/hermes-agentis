@@ -12,6 +12,7 @@ import {
 import {
   computeWaveformPeaks,
   formatAudioTimestamp,
+  semitonesToRate,
   type WaveformSummary,
 } from '../utils/gameStageTools';
 
@@ -53,14 +54,23 @@ export function AudioWaveformPlayer({
   const [muted, setMuted] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
+  const [loopA, setLoopA] = useState<number | null>(null);
+  const [loopB, setLoopB] = useState<number | null>(null);
+  const [semitones, setSemitones] = useState(0);
 
   // Sync playbackRate & muted state to the underlying <audio> element
   useEffect(() => {
-    const el = audioRef.current;
+    const el = audioRef.current as (HTMLAudioElement & { preservesPitch?: boolean; webkitPreservesPitch?: boolean }) | null;
     if (!el) return;
-    el.playbackRate = rate;
+    const pitchMult = semitonesToRate(semitones);
+    el.playbackRate = Number((rate * pitchMult).toFixed(4));
+    if (typeof el.preservesPitch === 'boolean') {
+      el.preservesPitch = semitones === 0;
+    } else if (typeof el.webkitPreservesPitch === 'boolean') {
+      el.webkitPreservesPitch = semitones === 0;
+    }
     el.muted = muted;
-  }, [rate, muted, src, reloadNonce]);
+  }, [rate, semitones, muted, src, reloadNonce]);
 
   // Decode audio buffer via Web Audio API for peak/RMS waveform visualization
   useEffect(() => {
@@ -71,6 +81,9 @@ export function AudioWaveformPlayer({
     setMeta(null);
     setPlaying(false);
     setCurrentTime(0);
+    setLoopA(null);
+    setLoopB(null);
+    setSemitones(0);
 
     const AudioCtx =
       typeof window !== 'undefined'
@@ -146,6 +159,9 @@ export function AudioWaveformPlayer({
     const tick = () => {
       const el = audioRef.current;
       if (el) {
+        if (loopA !== null && loopB !== null && loopB > loopA && el.currentTime >= loopB) {
+          el.currentTime = loopA;
+        }
         setCurrentTime(el.currentTime);
         if (Number.isFinite(el.duration) && el.duration > 0) {
           setDuration(el.duration);
@@ -155,7 +171,7 @@ export function AudioWaveformPlayer({
     };
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
-  }, [playing]);
+  }, [playing, loopA, loopB]);
 
   const progress = duration > 0 ? Math.max(0, Math.min(1, currentTime / duration)) : 0;
 
@@ -219,6 +235,19 @@ export function AudioWaveformPlayer({
       ctx.fillRect(x, midY - rmsH, barW, rmsH * 2);
     }
 
+    // A-B Loop Region Overlay
+    if (duration > 0 && loopA !== null) {
+      const ax = (loopA / duration) * width;
+      const bx = loopB !== null && loopB > loopA ? (loopB / duration) * width : width;
+      ctx.fillStyle = 'rgba(34, 211, 238, 0.14)';
+      ctx.fillRect(ax, 0, Math.max(1, bx - ax), height);
+      ctx.fillStyle = '#22d3ee';
+      ctx.fillRect(ax, 0, 1.5, height);
+      if (loopB !== null && loopB > loopA) {
+        ctx.fillRect(Math.min(width - 1.5, bx), 0, 1.5, height);
+      }
+    }
+
     // Playhead vertical line
     if (duration > 0) {
       ctx.fillStyle = '#fbbf24';
@@ -226,7 +255,7 @@ export function AudioWaveformPlayer({
     }
 
     ctx.restore();
-  }, [waveform, progress, duration]);
+  }, [waveform, progress, duration, loopA, loopB]);
 
   const seekAtClientX = useCallback(
     (clientX: number) => {
@@ -257,6 +286,9 @@ export function AudioWaveformPlayer({
     if (!el) return;
     el.currentTime = 0;
     setCurrentTime(0);
+    setLoopA(null);
+    setLoopB(null);
+    setSemitones(0);
     if (el.paused) {
       void el.play().catch(() => {});
     }
@@ -426,6 +458,82 @@ export function AudioWaveformPlayer({
             </button>
           ))}
         </div>
+      </div>
+
+      {/* A-B Loop Region + Semitone Pitch Variation */}
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-white/[0.06]">
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            data-testid="audio-set-loop-a"
+            onClick={() => {
+              const t = audioRef.current?.currentTime ?? currentTime;
+              setLoopA(t);
+              if (loopB !== null && loopB <= t) setLoopB(null);
+            }}
+            title="Set A-B loop start (A) at playhead"
+            className={`h-5 px-1.5 rounded border font-mono text-[9.5px] cursor-pointer transition-colors ${
+              loopA !== null
+                ? 'border-cyan-400/50 bg-cyan-500/20 text-cyan-100'
+                : 'border-white/10 bg-white/[0.03] text-zinc-400 hover:text-white'
+            }`}
+          >
+            {loopA !== null ? `A ${formatAudioTimestamp(loopA)}` : 'Set A'}
+          </button>
+          <button
+            type="button"
+            data-testid="audio-set-loop-b"
+            onClick={() => {
+              const t = audioRef.current?.currentTime ?? currentTime;
+              if (loopA === null) {
+                setLoopA(0);
+              }
+              setLoopB(t);
+            }}
+            title="Set A-B loop end (B) at playhead"
+            className={`h-5 px-1.5 rounded border font-mono text-[9.5px] cursor-pointer transition-colors ${
+              loopB !== null
+                ? 'border-cyan-400/50 bg-cyan-500/20 text-cyan-100'
+                : 'border-white/10 bg-white/[0.03] text-zinc-400 hover:text-white'
+            }`}
+          >
+            {loopB !== null ? `B ${formatAudioTimestamp(loopB)}` : 'Set B'}
+          </button>
+          {(loopA !== null || loopB !== null) && (
+            <button
+              type="button"
+              onClick={() => {
+                setLoopA(null);
+                setLoopB(null);
+              }}
+              className="h-5 px-1.5 rounded border border-white/10 bg-white/[0.03] font-mono text-[9.5px] text-zinc-400 hover:text-white cursor-pointer"
+            >
+              Clear
+            </button>
+          )}
+        </div>
+
+        <label className="flex items-center gap-1.5 font-mono text-[9.5px] text-zinc-400" title="Audition SFX pitch shift in semitones">
+          <span>Pitch</span>
+          <input
+            type="range"
+            data-testid="audio-pitch-slider"
+            min={-6}
+            max={6}
+            step={1}
+            value={semitones}
+            onChange={(e) => setSemitones(Number(e.target.value))}
+            className="w-16 accent-amber-400 cursor-pointer"
+          />
+          <button
+            type="button"
+            onClick={() => setSemitones(0)}
+            title="Click to reset pitch to 0st"
+            className="tabular-nums text-zinc-200 hover:text-white w-8 text-right cursor-pointer"
+          >
+            {semitones > 0 ? `+${semitones}` : semitones}st
+          </button>
+        </label>
       </div>
     </div>
   );

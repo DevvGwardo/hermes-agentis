@@ -671,7 +671,7 @@ export function ThreadMediaSidebar({
           ref={localFileInputRef}
           type="file"
           multiple
-          accept=".glb,.gltf,.obj,.stl,.wav,.mp3,.ogg,.flac,.m4a,.mp4,.webm,.mov,image/*"
+          accept=".glb,.gltf,.obj,.stl,.fbx,.ply,.wav,.mp3,.ogg,.flac,.m4a,.mp4,.webm,.mov,image/*"
           className="hidden"
           onChange={(e) => {
             if (e.target.files?.length) {
@@ -927,7 +927,7 @@ export function ThreadMediaSidebar({
 
         {/* ===================== GLSL SHADER PLAYGROUND TAB ===================== */}
         {panelTab === 'shader' && (
-          <ShaderPlayground externalShader={externalShader} onSendSnapshotToChat={onSendSnapshotToChat} />
+          <ShaderPlayground externalShader={externalShader} onSendSnapshotToChat={onSendSnapshotToChat} onPrefillPrompt={onPrefillPrompt} />
         )}
 
         {/* ===================== WORKSPACE FILES BROWSER TAB ===================== */}

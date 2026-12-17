@@ -540,3 +540,43 @@ export function stepVideoFrameTime(
   const max = Number.isFinite(durationSec) && durationSec > 0 ? durationSec : Number.POSITIVE_INFINITY;
   return Math.max(0, Math.min(max, Number(next.toFixed(4))));
 }
+
+/**
+ * Converts a semitone offset (-12..+12) to a playbackRate multiplier (`2^(st/12)`).
+ */
+export function semitonesToRate(semitones: number): number {
+  if (!Number.isFinite(semitones)) return 1;
+  const clamped = Math.max(-12, Math.min(12, semitones));
+  return Number(Math.pow(2, clamped / 12).toFixed(4));
+}
+
+/**
+ * Clamps a 0-indexed sprite frame range `[start, end]` within `[0, totalFrames - 1]`.
+ */
+export function clampSpriteRange(
+  start: number,
+  end: number,
+  totalFrames: number
+): { start: number; end: number } {
+  const maxIdx = Math.max(0, Math.floor(totalFrames) - 1);
+  const s = Math.max(0, Math.min(maxIdx, Math.floor(Number.isFinite(start) ? start : 0)));
+  const e = Math.max(s, Math.min(maxIdx, Math.floor(Number.isFinite(end) ? end : maxIdx)));
+  return { start: s, end: e };
+}
+
+/**
+ * Builds a concise composer prompt asking Hermes to fix a failing GLSL fragment shader.
+ */
+export function buildShaderFixPrompt(errorText: string, glslSource: string): string {
+  const err = errorText.trim() || 'WebGL fragment shader failed to compile';
+  const snippet = glslSource.trim();
+  return [
+    `Fix this WebGL GLSL fragment shader compile error and return the corrected \`\`\`glsl block:`,
+    ``,
+    `Error: ${err}`,
+    ``,
+    '```glsl',
+    snippet,
+    '```',
+  ].join('\n');
+}
