@@ -4,6 +4,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Clapperboard,
   Copy,
   CornerUpLeft,
   Download,
@@ -26,6 +27,7 @@ import {
   RotateCcw,
   Search,
   Sparkles,
+  SplitSquareHorizontal,
   Upload,
   X,
   ZoomIn,
@@ -40,7 +42,10 @@ import {
   type GameAssetKind,
   type ThreadAssetItem,
 } from '../utils/threadAssets';
+import { pickDefaultComparePartner } from '../utils/gameStageTools';
+import { AssetCompareView } from './AssetCompareView';
 import { GameModelViewer } from './GameModelViewer';
+import { SpriteSheetAnimator } from './SpriteSheetAnimator';
 
 interface WorkspaceDirFile {
   name: string;
@@ -159,6 +164,9 @@ export function ThreadMediaSidebar({
   const [checkerboard, setCheckerboard] = useState(false);
   const [tilePreview, setTilePreview] = useState(false);
   const [imgDims, setImgDims] = useState<{ w: number; h: number } | null>(null);
+  const [compareMode, setCompareMode] = useState(false);
+  const [compareBeforeKey, setCompareBeforeKey] = useState<string | null>(null);
+  const [spriteMode, setSpriteMode] = useState(false);
 
   // Audio / Video inspection state
   const [mediaLoop, setMediaLoop] = useState(true);
@@ -312,6 +320,33 @@ export function ThreadMediaSidebar({
     activeItem && activeItem.src
       ? withAssetCacheBust(activeItem.src, reloadNonce)
       : '';
+
+  const sameKindCandidates = useMemo(() => {
+    if (!activeItem || (activeItem.kind !== 'image' && activeItem.kind !== '3d')) return [];
+    const base = items.filter((it) => it.kind === activeItem.kind);
+    if (localPreviewItem && !base.some((it) => it.key === localPreviewItem.key)) {
+      return [...base, localPreviewItem];
+    }
+    return base;
+  }, [items, activeItem, localPreviewItem]);
+
+  const compareBeforeItem = useMemo(() => {
+    if (!activeItem || sameKindCandidates.length < 2) return null;
+    if (compareBeforeKey && compareBeforeKey !== activeItem.key) {
+      const explicit = sameKindCandidates.find((c) => c.key === compareBeforeKey);
+      if (explicit) return explicit;
+    }
+    return pickDefaultComparePartner(sameKindCandidates, activeItem);
+  }, [activeItem, sameKindCandidates, compareBeforeKey]);
+
+  useEffect(() => {
+    if (!activeItem || activeItem.kind !== 'image') {
+      setSpriteMode(false);
+    }
+    if (!compareBeforeItem) {
+      setCompareMode(false);
+    }
+  }, [activeItem?.key, activeItem?.kind, compareBeforeItem]);
 
   const availableKinds = useMemo(() => {
     const present = new Set<GameAssetKind>();
@@ -1076,6 +1111,54 @@ export function ThreadMediaSidebar({
                         <RotateCcw className="w-3 h-3" />
                       </button>
 
+                      {compareBeforeItem && (
+                        <button
+                          type="button"
+                          data-testid="stage-compare-toggle"
+                          onClick={() => {
+                            setCompareMode((prev) => {
+                              const next = !prev;
+                              if (next) setSpriteMode(false);
+                              return next;
+                            });
+                          }}
+                          aria-pressed={compareMode}
+                          title="Compare before / after"
+                          className={`h-6 px-1.5 rounded-md border font-mono text-[9.5px] inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                            compareMode
+                              ? 'border-[rgba(var(--ui-accent-rgb),0.55)] bg-[rgba(var(--ui-accent-rgb),0.22)] text-white'
+                              : 'border-white/10 bg-white/[0.03] text-zinc-400 hover:text-white'
+                          }`}
+                        >
+                          <SplitSquareHorizontal className="w-3 h-3" />
+                          <span>Diff</span>
+                        </button>
+                      )}
+
+                      {activeItem.kind === 'image' && (
+                        <button
+                          type="button"
+                          data-testid="stage-sprite-toggle"
+                          onClick={() => {
+                            setSpriteMode((prev) => {
+                              const next = !prev;
+                              if (next) setCompareMode(false);
+                              return next;
+                            });
+                          }}
+                          aria-pressed={spriteMode}
+                          title="Animate 2D sprite sheet"
+                          className={`h-6 px-1.5 rounded-md border font-mono text-[9.5px] inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                            spriteMode
+                              ? 'border-[rgba(var(--ui-accent-rgb),0.55)] bg-[rgba(var(--ui-accent-rgb),0.22)] text-white'
+                              : 'border-white/10 bg-white/[0.03] text-zinc-400 hover:text-white'
+                          }`}
+                        >
+                          <Clapperboard className="w-3 h-3" />
+                          <span>Sprite</span>
+                        </button>
+                      )}
+
                       {activeItem.kind === 'image' && (
                         <>
                           <button
@@ -1172,6 +1255,39 @@ export function ThreadMediaSidebar({
                   </div>
 
                   {/* Hero Viewport by Asset Kind */}
+                  {compareMode &&
+                  compareBeforeItem &&
+                  (activeItem.kind === 'image' || activeItem.kind === '3d') ? (
+                    <AssetCompareView
+                      afterItem={activeItem}
+                      beforeItem={compareBeforeItem}
+                      candidates={sameKindCandidates}
+                      reloadNonce={reloadNonce}
+                      pixelated={pixelated}
+                      checkerboardStyle={checkerboard ? CHECKERBOARD_STYLE : undefined}
+                      onChangeBeforeKey={setCompareBeforeKey}
+                      onSwap={() => {
+                        const prevActiveKey = activeItem.key;
+                        const nextActive = compareBeforeItem;
+                        if (items.some((i) => i.key === nextActive.key)) {
+                          setLocalPreviewItem(null);
+                          onSelectKey(nextActive.key);
+                        } else {
+                          setLocalPreviewItem(nextActive);
+                        }
+                        setCompareBeforeKey(prevActiveKey);
+                      }}
+                      onSendSnapshotToChat={onSendSnapshotToChat}
+                    />
+                  ) : spriteMode && activeItem.kind === 'image' ? (
+                    <SpriteSheetAnimator
+                      src={activeSrc}
+                      filename={activeItem.filename}
+                      pixelated={pixelated}
+                      checkerboardStyle={checkerboard ? CHECKERBOARD_STYLE : undefined}
+                    />
+                  ) : (
+                    <>
                   {activeItem.kind === '3d' && (
                     <GameModelViewer
                       src={activeSrc}
@@ -1380,6 +1496,9 @@ export function ThreadMediaSidebar({
                         className="w-full h-[360px] border-0 block"
                       />
                     </div>
+                  )}
+
+                    </>
                   )}
 
                   {/* Hero Metadata Footer */}
