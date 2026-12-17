@@ -17,6 +17,8 @@ test('classifyAssetExtension categorizes 3D, image, audio, and video assets clea
   assert.equal(classifyAssetExtension('.GLTF'), '3d');
   assert.equal(classifyAssetExtension('.obj'), '3d');
   assert.equal(classifyAssetExtension('.stl'), '3d');
+  assert.equal(classifyAssetExtension('.fbx'), '3d');
+  assert.equal(classifyAssetExtension('.ply'), '3d');
   assert.equal(classifyAssetExtension('.wav'), 'audio');
   assert.equal(classifyAssetExtension('.mp3'), 'audio');
   assert.equal(classifyAssetExtension('.ogg'), 'audio');

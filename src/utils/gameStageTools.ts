@@ -453,3 +453,90 @@ export function formatTextureChannelLabel(mode: TextureChannelMode): string {
       return 'RGB';
   }
 }
+
+export interface MeasureDelta {
+  distance: number;
+  dx: number;
+  dy: number;
+  dz: number;
+  label: string;
+}
+
+/**
+ * Computes exact Euclidean distance and axis deltas between two 3D points (in meters).
+ */
+export function computeMeasure3D(
+  a: { x: number; y: number; z: number },
+  b: { x: number; y: number; z: number }
+): MeasureDelta {
+  const dx = Math.abs(b.x - a.x);
+  const dy = Math.abs(b.y - a.y);
+  const dz = Math.abs(b.z - a.z);
+  const distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
+  const label =
+    distance < 1
+      ? `${(distance * 100).toFixed(1)} cm`
+      : `${distance.toFixed(2)} m`;
+  return { distance, dx, dy, dz, label };
+}
+
+export function clampExposure(value: number): number {
+  if (!Number.isFinite(value)) return 1.1;
+  return Math.max(0.3, Math.min(2.5, Math.round(value * 20) / 20));
+}
+
+export interface SampledPixelInfo {
+  x: number;
+  y: number;
+  r: number;
+  g: number;
+  b: number;
+  a: number;
+  hex: string;
+  alphaPct: number;
+}
+
+/**
+ * Formats an RGBA byte tuple (0..255) into a #RRGGBB hex string and alpha percentage.
+ */
+export function formatSampledPixel(
+  x: number,
+  y: number,
+  r: number,
+  g: number,
+  b: number,
+  a: number
+): SampledPixelInfo {
+  const clampByte = (n: number) => Math.max(0, Math.min(255, Math.round(Number.isFinite(n) ? n : 0)));
+  const cr = clampByte(r);
+  const cg = clampByte(g);
+  const cb = clampByte(b);
+  const ca = clampByte(a);
+  const toHex = (n: number) => n.toString(16).padStart(2, '0').toUpperCase();
+  return {
+    x: Math.max(0, Math.floor(x)),
+    y: Math.max(0, Math.floor(y)),
+    r: cr,
+    g: cg,
+    b: cb,
+    a: ca,
+    hex: `#${toHex(cr)}${toHex(cg)}${toHex(cb)}`,
+    alphaPct: Math.round((ca / 255) * 100),
+  };
+}
+
+/**
+ * Steps a video timestamp by `deltaFrames` at `fps` (default 30), clamped to `[0, duration]`.
+ */
+export function stepVideoFrameTime(
+  currentSec: number,
+  deltaFrames: number,
+  durationSec: number,
+  fps = 30
+): number {
+  const safeFps = fps > 0 ? fps : 30;
+  const cur = Number.isFinite(currentSec) ? currentSec : 0;
+  const next = cur + deltaFrames / safeFps;
+  const max = Number.isFinite(durationSec) && durationSec > 0 ? durationSec : Number.POSITIVE_INFINITY;
+  return Math.max(0, Math.min(max, Number(next.toFixed(4))));
+}

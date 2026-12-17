@@ -1806,6 +1806,8 @@ async function createServer() {
     ".gltf": "model/gltf+json",
     ".obj": "text/plain; charset=utf-8",
     ".stl": "model/stl",
+    ".fbx": "application/octet-stream",
+    ".ply": "application/octet-stream",
     ".mtl": "text/plain; charset=utf-8",
     ".bin": "application/octet-stream",
     ".wav": "audio/wav",
@@ -1821,7 +1823,7 @@ async function createServer() {
 
   const classifyLocalAssetKind = (ext: string): "3d" | "image" | "audio" | "video" | null => {
     const lower = ext.toLowerCase();
-    if (lower === ".glb" || lower === ".gltf" || lower === ".obj" || lower === ".stl") return "3d";
+    if (lower === ".glb" || lower === ".gltf" || lower === ".obj" || lower === ".stl" || lower === ".fbx" || lower === ".ply") return "3d";
     if (lower === ".wav" || lower === ".mp3" || lower === ".ogg" || lower === ".flac" || lower === ".m4a") return "audio";
     if (lower === ".mp4" || lower === ".webm" || lower === ".mov") return "video";
     if (LOCAL_IMAGE_MIME[lower]) return "image";
@@ -1838,6 +1840,39 @@ async function createServer() {
     }
     return normalized;
   };
+
+  const DRACO_ALLOWED_FILES: Record<string, string> = {
+    "draco_decoder.js": "application/javascript; charset=utf-8",
+    "draco_decoder.wasm": "application/wasm",
+    "draco_wasm_wrapper.js": "application/javascript; charset=utf-8",
+  };
+
+  app.get("/api/hermes/draco/:file", (req, res) => {
+    const file = String(req.params.file || "");
+    const mime = DRACO_ALLOWED_FILES[file];
+    if (!mime) {
+      res.status(404).json({ error: "Unknown Draco decoder asset" });
+      return;
+    }
+    const decoderPath = path.resolve(
+      process.cwd(),
+      "node_modules",
+      "three",
+      "examples",
+      "jsm",
+      "libs",
+      "draco",
+      "gltf",
+      file
+    );
+    if (!fs.existsSync(decoderPath)) {
+      res.status(404).json({ error: "Draco decoder not found on disk" });
+      return;
+    }
+    res.setHeader("Content-Type", mime);
+    res.setHeader("Cache-Control", "public, max-age=86400");
+    res.sendFile(decoderPath);
+  });
 
   app.get("/api/hermes/local-asset", (req, res) => {
     const rawParam = typeof req.query.path === "string" ? req.query.path.trim() : "";
@@ -2185,6 +2220,7 @@ async function createServer() {
     "model/gltf-binary": ".glb",
     "model/gltf+json": ".gltf",
     "model/stl": ".stl",
+    "application/octet-stream": ".glb",
     "audio/wav": ".wav",
     "audio/x-wav": ".wav",
     "audio/mpeg": ".mp3",

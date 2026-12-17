@@ -58,11 +58,11 @@ export interface ThreadAssetCollection {
   countsByKind: Record<GameAssetKind, number>;
 }
 
-export const MODEL_3D_EXTENSIONS = new Set(['.glb', '.gltf', '.obj', '.stl']);
+export const MODEL_3D_EXTENSIONS = new Set(['.glb', '.gltf', '.obj', '.stl', '.fbx', '.ply']);
 export const AUDIO_EXTENSIONS = new Set(['.wav', '.mp3', '.ogg', '.flac', '.m4a']);
 export const VIDEO_EXTENSIONS = new Set(['.mp4', '.webm', '.mov']);
 
-const NON_IMAGE_EXT_PATTERN = '(?:glb|gltf|obj|stl|wav|mp3|ogg|flac|m4a|mp4|webm|mov)';
+const NON_IMAGE_EXT_PATTERN = '(?:glb|gltf|obj|stl|fbx|ply|wav|mp3|ogg|flac|m4a|mp4|webm|mov)';
 const REMOTE_URL_RE = /^https?:\/\/[^\s<>()]+$/i;
 const LOCAL_API_ASSET_RE = /^\/api\/hermes\/local-(?:asset|image)\?/i;
 
