@@ -4,7 +4,12 @@ import {
   auditModelBudget,
   buildOptimizationPrompt,
   clampSplitRatio,
+  computeContactSheetLayout,
   computeSpriteFrameRect,
+  formatTextureChannelLabel,
+  nextTextureChannel,
+  TEXTURE_CHANNEL_MATRIX,
+  TURNAROUND_VIEWS,
   computeWaveformPeaks,
   formatAudioTimestamp,
   guessSpriteGrid,
@@ -154,4 +159,34 @@ test('auditModelBudget grades lean assets A and flags poly, draw-call, scale, an
   assert.ok(prompt.includes('/assets/ship.glb'));
   assert.ok(prompt.includes('MOBILE'));
   assert.ok(prompt.includes('Triangles'));
+});
+
+test('computeContactSheetLayout builds a 3x2 6-view turnaround grid with consistent spacing', () => {
+  assert.equal(TURNAROUND_VIEWS.length, 6);
+  const layout = computeContactSheetLayout({
+    cellWidth: 480,
+    cellHeight: 320,
+    cols: 3,
+    rows: 2,
+    headerHeight: 42,
+    gap: 8,
+  });
+  assert.equal(layout.cells.length, 6);
+  assert.equal(layout.totalWidth, 8 + 3 * (480 + 8));
+  assert.equal(layout.totalHeight, 42 + 8 + 2 * (320 + 8));
+  assert.deepEqual(layout.cells[0], { x: 8, y: 50, width: 480, height: 320, col: 0, row: 0 });
+  assert.deepEqual(layout.cells[5], { x: 984, y: 378, width: 480, height: 320, col: 2, row: 1 });
+});
+
+test('texture channel isolation helpers cycle RGB -> R -> G -> B -> A -> RGB and provide valid 20-value matrices', () => {
+  assert.equal(nextTextureChannel('rgb'), 'r');
+  assert.equal(nextTextureChannel('r'), 'g');
+  assert.equal(nextTextureChannel('g'), 'b');
+  assert.equal(nextTextureChannel('b'), 'a');
+  assert.equal(nextTextureChannel('a'), 'rgb');
+  assert.equal(formatTextureChannelLabel('rgb'), 'RGB');
+  assert.equal(formatTextureChannelLabel('a'), 'A');
+  for (const ch of ['r', 'g', 'b', 'a'] as const) {
+    assert.equal(TEXTURE_CHANNEL_MATRIX[ch].trim().split(/\s+/).length, 20);
+  }
 });

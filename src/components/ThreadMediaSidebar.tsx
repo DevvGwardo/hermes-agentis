@@ -42,7 +42,13 @@ import {
   type GameAssetKind,
   type ThreadAssetItem,
 } from '../utils/threadAssets';
-import { pickDefaultComparePartner } from '../utils/gameStageTools';
+import {
+  formatTextureChannelLabel,
+  nextTextureChannel,
+  pickDefaultComparePartner,
+  TEXTURE_CHANNEL_MATRIX,
+  type TextureChannelMode,
+} from '../utils/gameStageTools';
 import { AssetCompareView } from './AssetCompareView';
 import { AudioWaveformPlayer } from './AudioWaveformPlayer';
 import { GameModelViewer } from './GameModelViewer';
@@ -169,6 +175,7 @@ export function ThreadMediaSidebar({
   const [pixelated, setPixelated] = useState(false);
   const [checkerboard, setCheckerboard] = useState(false);
   const [tilePreview, setTilePreview] = useState(false);
+  const [textureChannel, setTextureChannel] = useState<TextureChannelMode>('rgb');
   const [imgDims, setImgDims] = useState<{ w: number; h: number } | null>(null);
   const [compareMode, setCompareMode] = useState(false);
   const [compareBeforeKey, setCompareBeforeKey] = useState<string | null>(null);
@@ -353,6 +360,7 @@ export function ThreadMediaSidebar({
   useEffect(() => {
     if (!activeItem || activeItem.kind !== 'image') {
       setSpriteMode(false);
+      setTextureChannel('rgb');
     }
     if (!compareBeforeItem) {
       setCompareMode(false);
@@ -1244,6 +1252,26 @@ export function ThreadMediaSidebar({
                           </button>
                           <button
                             type="button"
+                            data-testid="stage-texture-channel-toggle"
+                            onClick={() => setTextureChannel((c) => nextTextureChannel(c))}
+                            aria-pressed={textureChannel !== 'rgb'}
+                            title={`Inspect RGBA texture channel (${formatTextureChannelLabel(textureChannel)} — click to cycle RGB / R / G / B / A)`}
+                            className={`h-6 px-1.5 rounded-md font-mono text-[9.5px] inline-flex items-center justify-center transition-colors cursor-pointer ${
+                              textureChannel === 'r'
+                                ? 'bg-rose-500/25 text-rose-200 border border-rose-400/40'
+                                : textureChannel === 'g'
+                                ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/40'
+                                : textureChannel === 'b'
+                                ? 'bg-sky-500/25 text-sky-200 border border-sky-400/40'
+                                : textureChannel === 'a'
+                                ? 'bg-amber-500/25 text-amber-200 border border-amber-400/40'
+                                : 'text-zinc-400 hover:text-white hover:bg-white/[0.08]'
+                            }`}
+                          >
+                            {formatTextureChannelLabel(textureChannel)}
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => void handleCopyImage()}
                             title="Copy image to clipboard"
                             className="w-6 h-6 rounded-md text-zinc-400 hover:text-white hover:bg-white/[0.08] inline-flex items-center justify-center transition-colors cursor-pointer"
@@ -1335,6 +1363,22 @@ export function ThreadMediaSidebar({
                       style={checkerboard ? CHECKERBOARD_STYLE : undefined}
                       className="group/hero relative bg-[#07090E] min-h-[200px] max-h-[360px] flex items-center justify-center overflow-auto cyber-scroll"
                     >
+                      <svg aria-hidden="true" className="absolute w-0 h-0 pointer-events-none">
+                        <defs>
+                          <filter id="hermes-ch-r">
+                            <feColorMatrix type="matrix" values={TEXTURE_CHANNEL_MATRIX.r} />
+                          </filter>
+                          <filter id="hermes-ch-g">
+                            <feColorMatrix type="matrix" values={TEXTURE_CHANNEL_MATRIX.g} />
+                          </filter>
+                          <filter id="hermes-ch-b">
+                            <feColorMatrix type="matrix" values={TEXTURE_CHANNEL_MATRIX.b} />
+                          </filter>
+                          <filter id="hermes-ch-a">
+                            <feColorMatrix type="matrix" values={TEXTURE_CHANNEL_MATRIX.a} />
+                          </filter>
+                        </defs>
+                      </svg>
                       {items.length > 1 && !localPreviewItem && (
                         <>
                           <button
@@ -1356,10 +1400,19 @@ export function ThreadMediaSidebar({
                         </>
                       )}
 
-                      {imgDims && (
-                        <span className="absolute top-2 left-2 z-10 px-1.5 py-0.5 rounded bg-black/72 border border-white/12 font-mono text-[10px] text-zinc-300 tabular-nums pointer-events-none">
-                          {imgDims.w}×{imgDims.h}px
-                        </span>
+                      {(imgDims || textureChannel !== 'rgb') && (
+                        <div className="absolute top-2 left-2 z-10 flex items-center gap-1 pointer-events-none">
+                          {imgDims && (
+                            <span className="px-1.5 py-0.5 rounded bg-black/72 border border-white/12 font-mono text-[10px] text-zinc-300 tabular-nums">
+                              {imgDims.w}×{imgDims.h}px
+                            </span>
+                          )}
+                          {textureChannel !== 'rgb' && (
+                            <span className="px-1.5 py-0.5 rounded bg-black/80 border border-white/18 font-mono text-[10px] text-white uppercase">
+                              {textureChannel === 'a' ? 'Alpha' : `${textureChannel.toUpperCase()} ch`}
+                            </span>
+                          )}
+                        </div>
                       )}
 
                       {failedKeys[activeItem.key] ? (
@@ -1377,7 +1430,10 @@ export function ThreadMediaSidebar({
                               key={tile}
                               src={activeSrc}
                               alt={`${activeItem.alt} tile ${tile + 1}`}
-                              style={pixelated ? { imageRendering: 'pixelated' } : undefined}
+                              style={{
+                                ...(pixelated ? { imageRendering: 'pixelated' } : {}),
+                                ...(textureChannel !== 'rgb' ? { filter: `url(#hermes-ch-${textureChannel})` } : {}),
+                              }}
                               className="w-full h-full object-cover block"
                             />
                           ))}
@@ -1386,7 +1442,10 @@ export function ThreadMediaSidebar({
                         <img
                           src={activeSrc}
                           alt={activeItem.alt}
-                          style={pixelated ? { imageRendering: 'pixelated' } : undefined}
+                          style={{
+                            ...(pixelated ? { imageRendering: 'pixelated' } : {}),
+                            ...(textureChannel !== 'rgb' ? { filter: `url(#hermes-ch-${textureChannel})` } : {}),
+                          }}
                           onLoad={(e) => {
                             const el = e.currentTarget;
                             if (el.naturalWidth > 0 && el.naturalHeight > 0) {
@@ -1742,6 +1801,7 @@ export function ThreadMediaSidebar({
                 extension={activeItem.extension}
                 reloadNonce={reloadNonce}
                 onSendSnapshotToChat={onSendSnapshotToChat}
+                onPrefillPrompt={onPrefillPrompt}
                 className="[&>div:first-child]:h-[76vh]"
               />
             </div>
@@ -1755,6 +1815,7 @@ export function ThreadMediaSidebar({
               style={{
                 ...(pixelated ? { imageRendering: 'pixelated' } : {}),
                 ...(checkerboard ? CHECKERBOARD_STYLE : {}),
+                ...(textureChannel !== 'rgb' ? { filter: `url(#hermes-ch-${textureChannel})` } : {}),
               }}
               className="max-w-full max-h-[84vh] object-contain rounded-lg border border-white/12 bg-[#07090E] shadow-2xl"
             />
