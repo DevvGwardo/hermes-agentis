@@ -580,3 +580,60 @@ export function buildShaderFixPrompt(errorText: string, glslSource: string): str
     '```',
   ].join('\n');
 }
+
+export interface UvBoundsSummary {
+  vertexCount: number;
+  outOfBoundsCount: number;
+  minU: number;
+  maxU: number;
+  minV: number;
+  maxV: number;
+  hasUdimOrTiling: boolean;
+}
+
+/**
+ * Analyzes flattened `[u0, v0, u1, v1, ...]` UV coordinates for [0, 1] bounds & UDIM/tiling bleed.
+ */
+export function analyzeUvBounds(uvs: ArrayLike<number>): UvBoundsSummary {
+  const vertexCount = Math.floor(uvs.length / 2);
+  if (vertexCount === 0) {
+    return {
+      vertexCount: 0,
+      outOfBoundsCount: 0,
+      minU: 0,
+      maxU: 0,
+      minV: 0,
+      maxV: 0,
+      hasUdimOrTiling: false,
+    };
+  }
+  let minU = Number.POSITIVE_INFINITY;
+  let maxU = Number.NEGATIVE_INFINITY;
+  let minV = Number.POSITIVE_INFINITY;
+  let maxV = Number.NEGATIVE_INFINITY;
+  let outOfBoundsCount = 0;
+  for (let i = 0; i < vertexCount; i += 1) {
+    const u = uvs[i * 2];
+    const v = uvs[i * 2 + 1];
+    if (!Number.isFinite(u) || !Number.isFinite(v)) continue;
+    if (u < minU) minU = u;
+    if (u > maxU) maxU = u;
+    if (v < minV) minV = v;
+    if (v > maxV) maxV = v;
+    if (u < -0.001 || u > 1.001 || v < -0.001 || v > 1.001) {
+      outOfBoundsCount += 1;
+    }
+  }
+  if (!Number.isFinite(minU)) {
+    minU = 0; maxU = 0; minV = 0; maxV = 0;
+  }
+  return {
+    vertexCount,
+    outOfBoundsCount,
+    minU: Number(minU.toFixed(3)),
+    maxU: Number(maxU.toFixed(3)),
+    minV: Number(minV.toFixed(3)),
+    maxV: Number(maxV.toFixed(3)),
+    hasUdimOrTiling: outOfBoundsCount > 0,
+  };
+}

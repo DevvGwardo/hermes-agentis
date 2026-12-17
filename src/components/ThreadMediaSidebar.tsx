@@ -1456,6 +1456,7 @@ export function ThreadMediaSidebar({
                       filename={activeItem.filename}
                       pixelated={pixelated}
                       checkerboardStyle={checkerboard ? CHECKERBOARD_STYLE : undefined}
+                      onSendSnapshotToChat={onSendSnapshotToChat}
                     />
                   ) : (
                     <>
