@@ -1874,6 +1874,37 @@ async function createServer() {
     res.sendFile(decoderPath);
   });
 
+  const BASIS_ALLOWED_FILES: Record<string, string> = {
+    "basis_transcoder.js": "application/javascript; charset=utf-8",
+    "basis_transcoder.wasm": "application/wasm",
+  };
+
+  app.get("/api/hermes/basis/:file", (req, res) => {
+    const file = String(req.params.file || "");
+    const mime = BASIS_ALLOWED_FILES[file];
+    if (!mime) {
+      res.status(404).json({ error: "Unknown Basis transcoder asset" });
+      return;
+    }
+    const transcoderPath = path.resolve(
+      process.cwd(),
+      "node_modules",
+      "three",
+      "examples",
+      "jsm",
+      "libs",
+      "basis",
+      file
+    );
+    if (!fs.existsSync(transcoderPath)) {
+      res.status(404).json({ error: "Basis transcoder not found on disk" });
+      return;
+    }
+    res.setHeader("Content-Type", mime);
+    res.setHeader("Cache-Control", "public, max-age=86400");
+    res.sendFile(transcoderPath);
+  });
+
   app.get("/api/hermes/local-asset", (req, res) => {
     const rawParam = typeof req.query.path === "string" ? req.query.path.trim() : "";
     if (!rawParam || rawParam.includes("\0")) {

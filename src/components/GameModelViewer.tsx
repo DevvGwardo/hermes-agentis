@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
+import { KTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
 import { PLYLoader } from 'three/examples/jsm/loaders/PLYLoader.js';
@@ -120,6 +121,8 @@ interface GameModelViewerProps {
   onStatsReady?: (stats: ModelStats) => void;
   onSendSnapshotToChat?: (dataUri: string, filename: string) => Promise<void> | void;
   onPrefillPrompt?: (prompt: string) => void;
+  syncedCamera?: { pos: [number, number, number]; target: [number, number, number]; nonce: number } | null;
+  onCameraChange?: (pos: [number, number, number], target: [number, number, number]) => void;
 }
 
 function formatCompactCount(n: number): string {
@@ -302,6 +305,8 @@ export function GameModelViewer({
   onStatsReady,
   onSendSnapshotToChat,
   onPrefillPrompt,
+  syncedCamera,
+  onCameraChange,
 }: GameModelViewerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [loading, setLoading] = useState(true);
@@ -339,6 +344,8 @@ export function GameModelViewer({
   const [morphsOpen, setMorphsOpen] = useState(false);
   const [recording, setRecording] = useState(false);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const onCameraChangeRef = useRef(onCameraChange);
+  onCameraChangeRef.current = onCameraChange;
   const recordedChunksRef = useRef<Blob[]>([]);
 
   const [clipNames, setClipNames] = useState<string[]>([]);
@@ -400,6 +407,7 @@ export function GameModelViewer({
     resetMorphWeights: () => void;
     clearMeasurement: () => void;
     getCanvas: () => HTMLCanvasElement;
+    applyExternalCamera: (pos: [number, number, number], target: [number, number, number]) => void;
   } | null>(null);
 
   useEffect(() => {
@@ -409,6 +417,12 @@ export function GameModelViewer({
   useEffect(() => {
     sceneApiRef.current?.selectClip(activeClipIdx);
   }, [activeClipIdx]);
+
+  useEffect(() => {
+    if (syncedCamera) {
+      sceneApiRef.current?.applyExternalCamera(syncedCamera.pos, syncedCamera.target);
+    }
+  }, [syncedCamera?.nonce]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -482,6 +496,27 @@ export function GameModelViewer({
     controls.screenSpacePanning = true;
     controls.minDistance = 0.05;
     controls.maxDistance = 500;
+
+    let applyingExternalCam = false;
+    let lastCamEmit = 0;
+    const onControlsChange = () => {
+      if (applyingExternalCam || !onCameraChangeRef.current) return;
+      const now = performance.now();
+      if (now - lastCamEmit < 32) return;
+      lastCamEmit = now;
+      const p = activeCamera.position;
+      const t = controls.target;
+      onCameraChangeRef.current([p.x, p.y, p.z], [t.x, t.y, t.z]);
+    };
+    controls.addEventListener('change', onControlsChange);
+
+    const onContextLost = (ev: Event) => {
+      ev.preventDefault();
+      if (!disposed) {
+        setError('WebGL context lost (browser GPU limit reached). Click Reload or close extra 3D panes.');
+      }
+    };
+    renderer.domElement.addEventListener('webglcontextlost', onContextLost, false);
 
     // Debug materials (disposed on unmount)
     const normalMat = new THREE.MeshNormalMaterial({ flatShading: false });
@@ -1059,6 +1094,14 @@ export function GameModelViewer({
       resetMorphWeights,
       clearMeasurement,
       getCanvas: () => renderer.domElement,
+      applyExternalCamera: (pos, target) => {
+        applyingExternalCam = true;
+        perspCamera.position.set(pos[0], pos[1], pos[2]);
+        orthoCamera.position.set(pos[0], pos[1], pos[2]);
+        controls.target.set(target[0], target[1], target[2]);
+        controls.update();
+        applyingExternalCam = false;
+      },
     };
 
     const attachLoadedModel = (root: THREE.Object3D, loadedClips: THREE.AnimationClip[]) => {
@@ -1246,12 +1289,17 @@ export function GameModelViewer({
       : src;
 
     let dracoLoader: DRACOLoader | null = null;
+    let ktx2Loader: KTX2Loader | null = null;
 
     if (ext === '.glb' || ext === '.gltf') {
       const loader = new GLTFLoader();
       dracoLoader = new DRACOLoader();
       dracoLoader.setDecoderPath('/api/hermes/draco/');
       loader.setDRACOLoader(dracoLoader);
+      ktx2Loader = new KTX2Loader();
+      ktx2Loader.setTranscoderPath('/api/hermes/basis/');
+      ktx2Loader.detectSupport(renderer);
+      loader.setKTX2Loader(ktx2Loader);
       loader.setMeshoptDecoder(MeshoptDecoder);
       loader.load(
         effectiveSrc,
@@ -1406,7 +1454,10 @@ export function GameModelViewer({
       resizeObserver.disconnect();
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
+      controls.removeEventListener('change', onControlsChange);
+      renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       if (dracoLoader) dracoLoader.dispose();
+      if (ktx2Loader) ktx2Loader.dispose();
       clearMeasurement();
       scene.remove(measureGroup);
       measureDotGeo.dispose();

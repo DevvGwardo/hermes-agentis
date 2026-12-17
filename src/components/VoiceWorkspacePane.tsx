@@ -1424,7 +1424,7 @@ export function VoiceWorkspacePane({
         <input
           ref={fileInputRef}
           type="file"
-          accept=".glb,.gltf,.obj,.stl,.wav,.mp3,.ogg,.flac,.m4a,.mp4,.webm,.mov,image/*"
+          accept=".glb,.gltf,.obj,.stl,.fbx,.ply,.wav,.mp3,.ogg,.flac,.m4a,.mp4,.webm,.mov,image/*"
           multiple
           className="hidden"
           onChange={(e) => {

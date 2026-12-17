@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import {
   auditModelBudget,
   buildOptimizationPrompt,
+  buildShaderFixPrompt,
+  clampSpriteRange,
+  semitonesToRate,
   clampExposure,
   clampSplitRatio,
   computeMeasure3D,
@@ -219,4 +222,18 @@ test('formatSampledPixel formats RGBA bytes to #RRGGBB and alphaPct, and stepVid
   assert.equal(stepVideoFrameTime(0, -1, 10, 30), 0);
   assert.ok(Math.abs(stepVideoFrameTime(1, 1, 10, 30) - (1 + 1 / 30)) < 1e-3);
   assert.equal(stepVideoFrameTime(9.99, 2, 10, 30), 10);
+});
+
+test('semitonesToRate, clampSpriteRange, and buildShaderFixPrompt behave deterministically', () => {
+  assert.equal(semitonesToRate(0), 1);
+  assert.equal(semitonesToRate(12), 2);
+  assert.equal(semitonesToRate(-12), 0.5);
+
+  assert.deepEqual(clampSpriteRange(-2, 99, 8), { start: 0, end: 7 });
+  assert.deepEqual(clampSpriteRange(5, 2, 8), { start: 5, end: 5 });
+  assert.deepEqual(clampSpriteRange(2, 6, 8), { start: 2, end: 6 });
+
+  const prompt = buildShaderFixPrompt('ERROR: 0:12: undeclared identifier', 'void main() {}');
+  assert.ok(prompt.includes('ERROR: 0:12: undeclared identifier'));
+  assert.ok(prompt.includes('```glsl'));
 });

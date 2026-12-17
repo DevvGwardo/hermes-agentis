@@ -7,7 +7,9 @@ import {
   Play,
   RotateCcw,
   Sparkles,
+  Wrench,
 } from 'lucide-react';
+import { buildShaderFixPrompt } from '../utils/gameStageTools';
 import {
   DEFAULT_VERTEX_SHADER,
   formatGlslCompileError,
@@ -17,11 +19,13 @@ import {
 interface ShaderPlaygroundProps {
   externalShader?: { code: string; nonce: number } | null;
   onSendSnapshotToChat?: (dataUri: string, filename: string) => Promise<void> | void;
+  onPrefillPrompt?: (prompt: string) => void;
 }
 
 export function ShaderPlayground({
   externalShader,
   onSendSnapshotToChat,
+  onPrefillPrompt,
 }: ShaderPlaygroundProps) {
   const [presetId, setPresetId] = useState(GAME_SHADER_PRESETS[0].id);
   const [code, setCode] = useState(GAME_SHADER_PRESETS[0].fragmentSource);
@@ -32,6 +36,7 @@ export function ShaderPlayground({
   const [compileError, setCompileError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [sentSnap, setSentSnap] = useState(false);
+  const [perfHud, setPerfHud] = useState<{ fps: number; ms: number } | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const glRef = useRef<WebGLRenderingContext | null>(null);
@@ -83,11 +88,22 @@ export function ShaderPlayground({
 
     let rafId = 0;
     let lastTs = performance.now();
+    let fpsFrames = 0;
+    let fpsWindowStart = lastTs;
 
     const renderFrame = (now: number) => {
       rafId = window.requestAnimationFrame(renderFrame);
       const dt = Math.min((now - lastTs) / 1000, 0.1);
       lastTs = now;
+      fpsFrames += 1;
+      const elapsedMs = now - fpsWindowStart;
+      if (elapsedMs >= 500) {
+        const fps = Math.round((fpsFrames * 1000) / elapsedMs);
+        const ms = Number((elapsedMs / Math.max(1, fpsFrames)).toFixed(1));
+        setPerfHud({ fps, ms });
+        fpsFrames = 0;
+        fpsWindowStart = now;
+      }
       if (playingRef.current) {
         timeRef.current += dt;
       }
@@ -318,6 +334,14 @@ export function ShaderPlayground({
           }}
           className="w-full h-full block cursor-crosshair"
         />
+        {perfHud && (
+          <span
+            data-testid="shader-fps-hud"
+            className="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-black/75 border border-white/12 font-mono text-[10px] text-emerald-200 tabular-nums pointer-events-none"
+          >
+            {perfHud.fps} FPS · {perfHud.ms.toFixed(1)}ms
+          </span>
+        )}
         <span className="absolute bottom-1.5 right-2 font-mono text-[9.5px] text-zinc-400/80 pointer-events-none">
           u_time · u_mouse · u_param1..3
         </span>
@@ -355,9 +379,20 @@ export function ShaderPlayground({
       {compileError && (
         <div
           data-testid="shader-compile-error"
-          className="px-3 py-1.5 border-b border-rose-400/30 bg-rose-500/12 font-mono text-[10px] text-rose-200 shrink-0 break-words"
+          className="px-3 py-1.5 border-b border-rose-400/30 bg-rose-500/12 font-mono text-[10px] text-rose-200 shrink-0 flex items-center justify-between gap-2"
         >
-          {compileError}
+          <span className="break-words min-w-0 flex-1">{compileError}</span>
+          {onPrefillPrompt && (
+            <button
+              type="button"
+              data-testid="shader-ask-hermes-fix"
+              onClick={() => onPrefillPrompt(buildShaderFixPrompt(compileError, code))}
+              className="h-6 px-2 rounded-md border border-rose-300/45 bg-rose-500/25 hover:bg-rose-500/38 font-mono text-[10px] text-white inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors"
+            >
+              <Wrench className="w-2.5 h-2.5" />
+              <span>Ask Hermes to Fix</span>
+            </button>
+          )}
         </div>
       )}
 

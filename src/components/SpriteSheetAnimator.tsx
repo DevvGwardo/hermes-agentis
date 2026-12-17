@@ -7,7 +7,7 @@ import {
   SkipForward,
   Sparkles,
 } from 'lucide-react';
-import { computeSpriteFrameRect, guessSpriteGrid } from '../utils/gameStageTools';
+import { clampSpriteRange, computeSpriteFrameRect, guessSpriteGrid } from '../utils/gameStageTools';
 
 interface SpriteSheetAnimatorProps {
   src: string;
@@ -31,10 +31,16 @@ export function SpriteSheetAnimator({
   const [fps, setFps] = useState(10);
   const [playing, setPlaying] = useState(true);
   const [pingPong, setPingPong] = useState(false);
+  const [onionSkin, setOnionSkin] = useState(false);
+  const [flipH, setFlipH] = useState(false);
+  const [startFrame, setStartFrame] = useState(0);
+  const [endFrame, setEndFrame] = useState(3);
   const [frameIndex, setFrameIndex] = useState(0);
   const dirRef = useRef<1 | -1>(1);
 
   const totalFrames = Math.max(1, cols * rows);
+  const range = clampSpriteRange(startFrame, endFrame, totalFrames);
+  const rangeLen = Math.max(1, range.end - range.start + 1);
 
   // Load image and auto-guess sprite grid once loaded
   useEffect(() => {
@@ -50,6 +56,8 @@ export function SpriteSheetAnimator({
       const guess = guessSpriteGrid(w, h);
       setCols(guess.cols);
       setRows(guess.rows);
+      setStartFrame(0);
+      setEndFrame(Math.max(0, guess.cols * guess.rows - 1));
       setFrameIndex(0);
       dirRef.current = 1;
     };
@@ -61,27 +69,28 @@ export function SpriteSheetAnimator({
 
   // Playback timer
   useEffect(() => {
-    if (!playing || totalFrames <= 1) return;
+    if (!playing || rangeLen <= 1) return;
     const intervalMs = Math.max(16, Math.round(1000 / Math.max(1, fps)));
     const id = window.setInterval(() => {
       setFrameIndex((cur) => {
+        if (cur < range.start || cur > range.end) return range.start;
         if (!pingPong) {
-          return (cur + 1) % totalFrames;
+          return cur >= range.end ? range.start : cur + 1;
         }
         const next = cur + dirRef.current;
-        if (next >= totalFrames - 1) {
+        if (next >= range.end) {
           dirRef.current = -1;
-          return totalFrames - 1;
+          return range.end;
         }
-        if (next <= 0) {
+        if (next <= range.start) {
           dirRef.current = 1;
-          return 0;
+          return range.start;
         }
         return next;
       });
     }, intervalMs);
     return () => window.clearInterval(id);
-  }, [playing, fps, totalFrames, pingPong]);
+  }, [playing, fps, range.start, range.end, rangeLen, pingPong]);
 
   // Draw active frame to canvas
   useEffect(() => {
@@ -108,18 +117,31 @@ export function SpriteSheetAnimator({
     if (!ctx) return;
     ctx.clearRect(0, 0, targetW, targetH);
     ctx.imageSmoothingEnabled = !pixelated;
-    ctx.drawImage(
-      img,
-      rect.x,
-      rect.y,
-      rect.width,
-      rect.height,
-      0,
-      0,
-      targetW,
-      targetH
-    );
-  }, [sheetDims, cols, rows, frameIndex, pixelated]);
+
+    const drawFrame = (fRect: typeof rect, alpha: number) => {
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      if (flipH) {
+        ctx.translate(targetW, 0);
+        ctx.scale(-1, 1);
+      }
+      ctx.drawImage(img, fRect.x, fRect.y, fRect.width, fRect.height, 0, 0, targetW, targetH);
+      ctx.restore();
+    };
+
+    if (onionSkin && rangeLen > 1) {
+      const prevIdx = frameIndex <= range.start ? range.end : frameIndex - 1;
+      const prevRect = computeSpriteFrameRect({
+        sheetWidth: sheetDims.w,
+        sheetHeight: sheetDims.h,
+        cols,
+        rows,
+        frameIndex: prevIdx,
+      });
+      drawFrame(prevRect, 0.28);
+    }
+    drawFrame(rect, 1);
+  }, [sheetDims, cols, rows, frameIndex, pixelated, onionSkin, flipH, range.start, range.end, rangeLen]);
 
   const currentRect = sheetDims
     ? computeSpriteFrameRect({
@@ -221,6 +243,34 @@ export function SpriteSheetAnimator({
             >
               <ArrowLeftRight className="w-2.5 h-2.5" />
             </button>
+            <button
+              type="button"
+              data-testid="sprite-onion-toggle"
+              onClick={() => setOnionSkin((o) => !o)}
+              aria-pressed={onionSkin}
+              title="Toggle previous-frame onion skin overlay"
+              className={`h-6 px-1.5 rounded-md border font-mono text-[10px] cursor-pointer transition-colors ${
+                onionSkin
+                  ? 'border-cyan-400/55 bg-cyan-500/20 text-cyan-100'
+                  : 'border-white/10 bg-white/[0.03] text-zinc-400 hover:text-white'
+              }`}
+            >
+              Onion
+            </button>
+            <button
+              type="button"
+              data-testid="sprite-flip-toggle"
+              onClick={() => setFlipH((f) => !f)}
+              aria-pressed={flipH}
+              title="Flip sprite horizontally"
+              className={`h-6 px-1.5 rounded-md border font-mono text-[10px] cursor-pointer transition-colors ${
+                flipH
+                  ? 'border-amber-400/55 bg-amber-500/20 text-amber-100'
+                  : 'border-white/10 bg-white/[0.03] text-zinc-400 hover:text-white'
+              }`}
+            >
+              Flip H
+            </button>
           </div>
 
           <div className="flex items-center gap-1">
@@ -244,6 +294,36 @@ export function SpriteSheetAnimator({
 
         <div className="flex flex-wrap items-center justify-between gap-1.5">
           <div className="flex items-center gap-1.5">
+            <label className="inline-flex items-center gap-1 font-mono text-[10px] text-zinc-400" title="Loop start frame (1-indexed)">
+              <span>Range</span>
+              <input
+                type="number"
+                data-testid="sprite-range-start"
+                min={1}
+                max={totalFrames}
+                value={range.start + 1}
+                onChange={(e) => {
+                  const sIdx = Math.max(0, (Number(e.target.value) || 1) - 1);
+                  setStartFrame(sIdx);
+                  if (frameIndex < sIdx) setFrameIndex(sIdx);
+                }}
+                className="w-10 h-6 rounded border border-white/12 bg-black/40 px-1 text-center font-mono text-[10px] text-zinc-200"
+              />
+              <span>–</span>
+              <input
+                type="number"
+                data-testid="sprite-range-end"
+                min={1}
+                max={totalFrames}
+                value={range.end + 1}
+                onChange={(e) => {
+                  const eIdx = Math.max(0, (Number(e.target.value) || totalFrames) - 1);
+                  setEndFrame(eIdx);
+                  if (frameIndex > eIdx) setFrameIndex(range.start);
+                }}
+                className="w-10 h-6 rounded border border-white/12 bg-black/40 px-1 text-center font-mono text-[10px] text-zinc-200"
+              />
+            </label>
             <label className="inline-flex items-center gap-1 font-mono text-[10px] text-zinc-400">
               <span>Cols</span>
               <input
