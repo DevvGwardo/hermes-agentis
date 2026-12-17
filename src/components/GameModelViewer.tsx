@@ -19,11 +19,19 @@ import {
   Palette,
   Pause,
   Play,
+  Gauge,
   RefreshCw,
+  Wrench,
   RotateCw,
   Sun,
   Triangle,
 } from 'lucide-react';
+import {
+  auditModelBudget,
+  buildOptimizationPrompt,
+  type ModelBudgetProfile,
+  type TextureDimInfo,
+} from '../utils/gameStageTools';
 import { buildLocalDirAssetUrl, withAssetCacheBust } from '../utils/threadAssets';
 
 export type LightingPreset = 'studio' | 'sunset' | 'night' | 'unlit';
@@ -84,6 +92,7 @@ interface GameModelViewerProps {
   className?: string;
   onStatsReady?: (stats: ModelStats) => void;
   onSendSnapshotToChat?: (dataUri: string, filename: string) => Promise<void> | void;
+  onPrefillPrompt?: (prompt: string) => void;
 }
 
 function formatCompactCount(n: number): string {
@@ -265,6 +274,7 @@ export function GameModelViewer({
   className = '',
   onStatsReady,
   onSendSnapshotToChat,
+  onPrefillPrompt,
 }: GameModelViewerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [loading, setLoading] = useState(true);
@@ -274,6 +284,9 @@ export function GameModelViewer({
   const [meshTreeOpen, setMeshTreeOpen] = useState(false);
   const [materialNodes, setMaterialNodes] = useState<MaterialNodeInfo[]>([]);
   const [materialsOpen, setMaterialsOpen] = useState(false);
+  const [textureDims, setTextureDims] = useState<TextureDimInfo[]>([]);
+  const [auditOpen, setAuditOpen] = useState(false);
+  const [auditProfile, setAuditProfile] = useState<ModelBudgetProfile>('pc');
 
   const [shadingMode, setShadingMode] = useState<ShadingMode>('pbr');
   const [showGrid, setShowGrid] = useState(true);
@@ -348,6 +361,7 @@ export function GameModelViewer({
     setStats(null);
     setMeshNodes([]);
     setMaterialNodes([]);
+    setTextureDims([]);
     setClipNames([]);
     setActiveClipIdx(0);
     setBoneCount(0);
@@ -748,7 +762,29 @@ export function GameModelViewer({
       );
       setStats(computedStats);
       setMeshNodes(collectedNodes);
+      const seenTex = new Set<string>();
+      const collectedTexDims: TextureDimInfo[] = [];
+      for (const m of matSet) {
+        const std = m as THREE.MeshStandardMaterial;
+        const slots: Array<[string, THREE.Texture | null | undefined]> = [
+          ['Albedo', std.map],
+          ['Normal', std.normalMap],
+          ['Rough', std.roughnessMap],
+          ['Metal', std.metalnessMap],
+          ['AO', std.aoMap],
+          ['Emissive', std.emissiveMap],
+        ];
+        for (const [label, tex] of slots) {
+          if (!tex || seenTex.has(tex.uuid)) continue;
+          seenTex.add(tex.uuid);
+          const img = tex.image as { width?: number; height?: number } | undefined;
+          if (img && typeof img.width === 'number' && typeof img.height === 'number' && img.width > 0 && img.height > 0) {
+            collectedTexDims.push({ label, width: img.width, height: img.height });
+          }
+        }
+      }
       setMaterialNodes(collectedMaterials);
+      setTextureDims(collectedTexDims);
       onStatsReady?.(computedStats);
 
       applyVisualFlags();
@@ -956,6 +992,18 @@ export function GameModelViewer({
   };
 
   const hiddenMeshCount = meshNodes.filter((n) => !n.visible).length;
+  const audit = stats
+    ? auditModelBudget({
+        profile: auditProfile,
+        triangles: stats.triangles,
+        meshes: stats.meshes,
+        materials: stats.materials,
+        width: stats.width,
+        height: stats.height,
+        depth: stats.depth,
+        textures: textureDims,
+      })
+    : null;
 
   return (
     <div
@@ -1199,6 +1247,25 @@ export function GameModelViewer({
               <span>Mats ({materialNodes.length})</span>
             </button>
           )}
+          {audit && (
+            <button
+              type="button"
+              data-testid="game-model-audit-toggle"
+              onClick={() => setAuditOpen((o) => !o)}
+              aria-pressed={auditOpen}
+              title={`Game-engine budget audit (${audit.profile.toUpperCase()}): Grade ${audit.grade}`}
+              className={`h-6 px-2 rounded-md border font-mono text-[10px] inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                audit.grade === 'A'
+                  ? 'border-emerald-400/40 bg-emerald-500/12 text-emerald-200 hover:text-white'
+                  : audit.grade === 'B'
+                  ? 'border-amber-400/45 bg-amber-500/15 text-amber-200 hover:text-white'
+                  : 'border-rose-400/50 bg-rose-500/18 text-rose-200 hover:text-white'
+              }`}
+            >
+              <Gauge className="w-2.5 h-2.5" />
+              <span>Audit {audit.grade}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => sceneApiRef.current?.setCameraPreset('hero')}
@@ -1371,6 +1438,82 @@ export function GameModelViewer({
               </div>
             ))}
           </div>
+        </div>
+      )}
+
+      {/* Collapsible 3D Game-Engine Budget Audit Panel */}
+      {auditOpen && audit && (
+        <div
+          data-testid="game-model-audit-panel"
+          className="border-t border-white/[0.07] bg-[#090C13] px-2.5 py-2 space-y-2"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <span className="font-mono text-[9.5px] uppercase tracking-wider text-zinc-500">
+              Engine Budget Audit · Grade {audit.grade}
+            </span>
+            <div className="flex items-center gap-1">
+              {(['mobile', 'pc', 'hero'] as const).map((prof) => (
+                <button
+                  key={prof}
+                  type="button"
+                  onClick={() => setAuditProfile(prof)}
+                  className={`h-5 px-1.5 rounded border font-mono text-[9.5px] uppercase cursor-pointer transition-colors ${
+                    auditProfile === prof
+                      ? 'border-[rgba(var(--ui-accent-rgb),0.55)] bg-[rgba(var(--ui-accent-rgb),0.22)] text-white'
+                      : 'border-white/10 bg-white/[0.03] text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  {prof}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            {audit.checks.map((chk) => (
+              <div
+                key={chk.id}
+                className="flex items-start justify-between gap-2 rounded-md border border-white/[0.07] bg-white/[0.02] px-2 py-1"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 font-mono text-[10px]">
+                    <span
+                      className={`px-1 py-0.2 rounded text-[8.5px] uppercase font-semibold ${
+                        chk.status === 'pass'
+                          ? 'bg-emerald-500/20 text-emerald-200'
+                          : chk.status === 'warn'
+                          ? 'bg-amber-500/20 text-amber-200'
+                          : 'bg-rose-500/22 text-rose-200'
+                      }`}
+                    >
+                      {chk.status}
+                    </span>
+                    <span className="text-zinc-200">{chk.label}</span>
+                    <span className="text-zinc-400 tabular-nums">{chk.value}</span>
+                  </div>
+                  <div className="font-mono text-[9.5px] text-zinc-500 mt-0.5">
+                    {chk.detail}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {onPrefillPrompt && (audit.failCount > 0 || audit.warnCount > 0) && (
+            <button
+              type="button"
+              data-testid="game-model-audit-fix"
+              onClick={() =>
+                onPrefillPrompt(
+                  buildOptimizationPrompt(filename, rawSource || filename, audit)
+                )
+              }
+              className="w-full h-7 rounded-md border border-emerald-400/40 bg-emerald-500/15 hover:bg-emerald-500/25 font-mono text-[10.5px] text-emerald-100 inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <Wrench className="w-3 h-3" />
+              <span>Ask Hermes to Optimize ({audit.failCount + audit.warnCount} findings)</span>
+            </button>
+          )}
         </div>
       )}
 

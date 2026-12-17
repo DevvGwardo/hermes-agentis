@@ -3516,6 +3516,7 @@ export function VoiceWorkspacePane({
               groups={threadMedia.groups}
               selectedKey={selectedMediaKey}
               externalShader={stageGlslShader}
+              onPrefillPrompt={(prompt) => setInput(prompt)}
               overlayMode={!isDesktopLg || threadTasksDockMode === 'overlay'}
               onSelectKey={(key) => setSelectedMediaKey(key)}
               onClose={() => setMediaSidebarOpen(false)}

@@ -163,3 +163,187 @@ export function formatAudioTimestamp(seconds: number): string {
   const cs = Math.floor((seconds - Math.floor(seconds)) * 100);
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${String(cs).padStart(2, '0')}`;
 }
+
+export type ModelBudgetProfile = 'mobile' | 'pc' | 'hero';
+export type AuditStatus = 'pass' | 'warn' | 'fail';
+
+export interface TextureDimInfo {
+  label: string;
+  width: number;
+  height: number;
+}
+
+export interface ModelAuditCheck {
+  id: string;
+  label: string;
+  value: string;
+  status: AuditStatus;
+  detail: string;
+}
+
+export interface ModelBudgetAudit {
+  profile: ModelBudgetProfile;
+  grade: 'A' | 'B' | 'C' | 'D';
+  failCount: number;
+  warnCount: number;
+  checks: ModelAuditCheck[];
+}
+
+const BUDGET_LIMITS: Record<
+  ModelBudgetProfile,
+  { maxTris: number; maxMeshes: number; maxMaterials: number; maxTexPx: number }
+> = {
+  mobile: { maxTris: 15_000, maxMeshes: 6, maxMaterials: 4, maxTexPx: 1024 },
+  pc: { maxTris: 65_000, maxMeshes: 16, maxMaterials: 10, maxTexPx: 2048 },
+  hero: { maxTris: 180_000, maxMeshes: 32, maxMaterials: 16, maxTexPx: 4096 },
+};
+
+function isPowerOfTwo(n: number): boolean {
+  return n > 0 && (n & (n - 1)) === 0;
+}
+
+/**
+ * Evaluates a loaded 3D model against real-time game-engine budgets (triangles,
+ * draw calls, materials, real-world scale sanity, and texture resolution/NPOT).
+ */
+export function auditModelBudget(opts: {
+  profile: ModelBudgetProfile;
+  triangles: number;
+  meshes: number;
+  materials: number;
+  width: number;
+  height: number;
+  depth: number;
+  textures?: ReadonlyArray<TextureDimInfo>;
+}): ModelBudgetAudit {
+  const limits = BUDGET_LIMITS[opts.profile];
+  const checks: ModelAuditCheck[] = [];
+
+  // 1. Triangle budget
+  const triStatus: AuditStatus =
+    opts.triangles > limits.maxTris
+      ? 'fail'
+      : opts.triangles > limits.maxTris * 0.8
+      ? 'warn'
+      : 'pass';
+  checks.push({
+    id: 'triangles',
+    label: 'Triangles',
+    value: `${opts.triangles.toLocaleString()} / ${limits.maxTris.toLocaleString()}`,
+    status: triStatus,
+    detail:
+      triStatus === 'fail'
+        ? `Exceeds ${opts.profile.toUpperCase()} poly budget; decimate or bake LODs.`
+        : triStatus === 'warn'
+        ? `Approaching ${opts.profile.toUpperCase()} poly budget.`
+        : 'Within target triangle budget.',
+  });
+
+  // 2. Draw calls (meshes)
+  const meshStatus: AuditStatus =
+    opts.meshes > limits.maxMeshes
+      ? 'fail'
+      : opts.meshes > Math.ceil(limits.maxMeshes * 0.75)
+      ? 'warn'
+      : 'pass';
+  checks.push({
+    id: 'meshes',
+    label: 'Draw Calls',
+    value: `${opts.meshes} / ${limits.maxMeshes}`,
+    status: meshStatus,
+    detail:
+      meshStatus === 'fail'
+        ? 'High mesh count; merge static sub-meshes to reduce draw calls.'
+        : meshStatus === 'warn'
+        ? 'Moderate mesh count; consider joining static parts.'
+        : 'Clean draw-call count.',
+  });
+
+  // 3. Materials
+  const matStatus: AuditStatus =
+    opts.materials > limits.maxMaterials
+      ? 'fail'
+      : opts.materials > Math.ceil(limits.maxMaterials * 0.75)
+      ? 'warn'
+      : 'pass';
+  checks.push({
+    id: 'materials',
+    label: 'Materials',
+    value: `${opts.materials} / ${limits.maxMaterials}`,
+    status: matStatus,
+    detail:
+      matStatus === 'fail'
+        ? 'Too many unique materials; pack into a texture atlas.'
+        : matStatus === 'warn'
+        ? 'Consider consolidating shared materials.'
+        : 'Material count is lean.',
+  });
+
+  // 4. Real-world scale sanity (catches cm/mm export errors)
+  const maxDim = Math.max(opts.width, opts.height, opts.depth);
+  const scaleStatus: AuditStatus =
+    maxDim > 0 && (maxDim < 0.05 || maxDim > 80) ? 'warn' : 'pass';
+  checks.push({
+    id: 'scale',
+    label: 'Scale',
+    value: `${maxDim.toFixed(2)}m max`,
+    status: scaleStatus,
+    detail:
+      maxDim > 80
+        ? 'Unusually large (>80m); verify unit scale (cm vs m export).'
+        : maxDim > 0 && maxDim < 0.05
+        ? 'Unusually tiny (<5cm); verify unit scale.'
+        : 'Plausible real-world meter scale.',
+  });
+
+  // 5. Texture dimensions & Power-of-Two check
+  const textures = opts.textures ?? [];
+  if (textures.length > 0) {
+    const oversized = textures.filter(
+      (t) => Math.max(t.width, t.height) > limits.maxTexPx
+    );
+    const npot = textures.filter(
+      (t) => !isPowerOfTwo(t.width) || !isPowerOfTwo(t.height)
+    );
+    const texStatus: AuditStatus =
+      oversized.length > 0 ? 'fail' : npot.length > 0 ? 'warn' : 'pass';
+    checks.push({
+      id: 'textures',
+      label: 'Textures',
+      value: `${textures.length} maps`,
+      status: texStatus,
+      detail:
+        oversized.length > 0
+          ? `${oversized.length} map(s) exceed ${limits.maxTexPx}px max (${oversized[0].width}×${oversized[0].height}).`
+          : npot.length > 0
+          ? `${npot.length} non-power-of-two map(s) (${npot[0].width}×${npot[0].height}); may disable mipmaps.`
+          : `All maps power-of-two and <= ${limits.maxTexPx}px.`,
+    });
+  }
+
+  const failCount = checks.filter((c) => c.status === 'fail').length;
+  const warnCount = checks.filter((c) => c.status === 'warn').length;
+  const grade: 'A' | 'B' | 'C' | 'D' =
+    failCount >= 2 ? 'D' : failCount === 1 ? 'C' : warnCount >= 1 ? 'B' : 'A';
+
+  return { profile: opts.profile, grade, failCount, warnCount, checks };
+}
+
+/**
+ * Builds a concise optimization prompt for Hermes from failing/warning audit checks.
+ */
+export function buildOptimizationPrompt(
+  filename: string,
+  rawSource: string,
+  audit: ModelBudgetAudit
+): string {
+  const issues = audit.checks.filter((c) => c.status !== 'pass');
+  const target = rawSource || filename;
+  if (issues.length === 0) {
+    return `Inspect \`${target}\` and suggest any further optimization for ${audit.profile.toUpperCase()} targets.`;
+  }
+  const bullets = issues
+    .map((i) => `- ${i.label} (${i.value}): ${i.detail}`)
+    .join('\n');
+  return `Optimize 3D asset \`${target}\` for ${audit.profile.toUpperCase()} target (current grade ${audit.grade}):\n${bullets}`;
+}

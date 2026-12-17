@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  auditModelBudget,
+  buildOptimizationPrompt,
   clampSplitRatio,
   computeSpriteFrameRect,
   computeWaveformPeaks,
@@ -117,4 +119,39 @@ test('formatAudioTimestamp formats centiseconds and handles invalid inputs', () 
   assert.equal(formatAudioTimestamp(64.25), '01:04.25');
   assert.equal(formatAudioTimestamp(-5), '00:00.00');
   assert.equal(formatAudioTimestamp(Number.NaN), '00:00.00');
+});
+
+test('auditModelBudget grades lean assets A and flags poly, draw-call, scale, and NPOT texture issues', () => {
+  const clean = auditModelBudget({
+    profile: 'pc',
+    triangles: 12_000,
+    meshes: 3,
+    materials: 2,
+    width: 1.2,
+    height: 1.8,
+    depth: 0.7,
+    textures: [{ label: 'Albedo', width: 1024, height: 1024 }],
+  });
+  assert.equal(clean.grade, 'A');
+  assert.equal(clean.failCount, 0);
+  assert.equal(clean.warnCount, 0);
+
+  const heavy = auditModelBudget({
+    profile: 'mobile',
+    triangles: 45_000,
+    meshes: 14,
+    materials: 6,
+    width: 120,
+    height: 120,
+    depth: 120,
+    textures: [{ label: 'Albedo', width: 2048, height: 1500 }],
+  });
+  assert.equal(heavy.grade, 'D');
+  assert.ok(heavy.failCount >= 3);
+  assert.ok(heavy.warnCount >= 1);
+
+  const prompt = buildOptimizationPrompt('ship.glb', '/assets/ship.glb', heavy);
+  assert.ok(prompt.includes('/assets/ship.glb'));
+  assert.ok(prompt.includes('MOBILE'));
+  assert.ok(prompt.includes('Triangles'));
 });
