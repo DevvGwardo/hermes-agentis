@@ -44,6 +44,7 @@ import {
 } from '../utils/threadAssets';
 import { pickDefaultComparePartner } from '../utils/gameStageTools';
 import { AssetCompareView } from './AssetCompareView';
+import { AudioWaveformPlayer } from './AudioWaveformPlayer';
 import { GameModelViewer } from './GameModelViewer';
 import { SpriteSheetAnimator } from './SpriteSheetAnimator';
 
@@ -171,7 +172,6 @@ export function ThreadMediaSidebar({
   // Audio / Video inspection state
   const [mediaLoop, setMediaLoop] = useState(true);
   const [mediaRate, setMediaRate] = useState(1);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
   // Fullscreen & Clipboard feedback
@@ -216,7 +216,6 @@ export function ThreadMediaSidebar({
 
   // Sync audio/video playback rate
   useEffect(() => {
-    if (audioRef.current) audioRef.current.playbackRate = mediaRate;
     if (videoRef.current) videoRef.current.playbackRate = mediaRate;
   }, [mediaRate, selectedKey, localPreviewItem]);
 
@@ -1376,63 +1375,15 @@ export function ThreadMediaSidebar({
                   )}
 
                   {activeItem.kind === 'audio' && (
-                    <div
-                      data-testid="game-audio-player"
-                      className="p-4 bg-[#07090E] space-y-3"
-                    >
-                      <div className="flex items-center gap-3">
-                        <div className="w-11 h-11 rounded-xl border border-amber-400/30 bg-amber-500/12 flex items-center justify-center text-amber-200 shrink-0">
-                          <Music className="w-5 h-5" />
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="font-mono text-xs text-white truncate">
-                            {activeItem.filename}
-                          </div>
-                          <div className="font-mono text-[10px] text-zinc-400">
-                            Game SFX / Audio Preview
-                          </div>
-                        </div>
-                      </div>
-                      <audio
-                        ref={audioRef}
-                        key={`${activeItem.key}-${reloadNonce}`}
-                        src={activeSrc}
-                        controls
-                        loop={mediaLoop}
-                        className="w-full h-9"
-                      />
-                      <div className="flex items-center justify-between gap-2 pt-0.5">
-                        <button
-                          type="button"
-                          onClick={() => setMediaLoop((l) => !l)}
-                          aria-pressed={mediaLoop}
-                          className={`h-6 px-2 rounded-md border font-mono text-[10px] inline-flex items-center gap-1 cursor-pointer transition-colors ${
-                            mediaLoop
-                              ? 'border-amber-400/45 bg-amber-500/18 text-amber-100'
-                              : 'border-white/10 bg-white/[0.03] text-zinc-400 hover:text-white'
-                          }`}
-                        >
-                          <Repeat className="w-3 h-3" />
-                          <span>Loop</span>
-                        </button>
-                        <div className="flex items-center gap-1">
-                          {[0.5, 1, 1.5].map((r) => (
-                            <button
-                              key={r}
-                              type="button"
-                              onClick={() => setMediaRate(r)}
-                              className={`h-6 px-1.5 rounded-md border font-mono text-[10px] cursor-pointer transition-colors ${
-                                mediaRate === r
-                                  ? 'border-[rgba(var(--ui-accent-rgb),0.55)] bg-[rgba(var(--ui-accent-rgb),0.18)] text-white'
-                                  : 'border-white/10 bg-white/[0.03] text-zinc-400 hover:text-white'
-                              }`}
-                            >
-                              {r}x
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
+                    <AudioWaveformPlayer
+                      src={activeSrc}
+                      filename={activeItem.filename}
+                      reloadNonce={reloadNonce}
+                      loop={mediaLoop}
+                      rate={mediaRate}
+                      onToggleLoop={() => setMediaLoop((l) => !l)}
+                      onChangeRate={setMediaRate}
+                    />
                   )}
 
                   {activeItem.kind === 'video' && (
