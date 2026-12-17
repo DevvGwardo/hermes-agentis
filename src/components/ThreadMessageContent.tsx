@@ -25,6 +25,7 @@ import {
   type InlineToken,
 } from '../utils/threadMarkdown';
 import { extractMessageImages, type ChatImageItem } from '../utils/threadImages';
+import { isGlslFragmentBlock } from '../utils/shaderPresets';
 import { extractMessageGameAssets, type ChatAssetItem } from '../utils/threadAssets';
 import { DecodedText } from './DecodedText';
 import { ThreadImageGallery } from './ThreadImageGallery';
@@ -37,6 +38,7 @@ interface ThreadMessageContentProps {
   highlightQuery?: string;
   onSelectImage?: (image: ChatImageItem) => void;
   onSelectAsset?: (asset: ChatAssetItem) => void;
+  onOpenGlslInLab?: (code: string) => void;
 }
 
 export function renderHighlightedText(text: string, query: string): ReactNode {
@@ -196,12 +198,14 @@ function CodeBlockCard({
   highlightQuery,
   previewAssetKey,
   onOpenInStage,
+  onOpenGlslInLab,
 }: {
   language: string;
   code: string;
   highlightQuery: string;
   previewAssetKey?: string;
   onOpenInStage?: (asset: ChatAssetItem) => void;
+  onOpenGlslInLab?: (code: string) => void;
 }) {
   const [copied, setCopied] = useState(false);
   const [playing, setPlaying] = useState(false);
@@ -209,6 +213,7 @@ function CodeBlockCard({
   const [reloadNonce, setReloadNonce] = useState(0);
 
   const playableInfo = useMemo(() => detectPreviewableArtifact(language, code), [language, code]);
+  const isGlslFrag = useMemo(() => isGlslFragmentBlock(language, code), [language, code]);
   const previewDoc = useMemo(
     () => (playing && playableInfo.playable ? buildPreviewHtmlDocument(language, code) : ''),
     [playing, playableInfo.playable, language, code]
@@ -269,6 +274,18 @@ function CodeBlockCard({
           )}
         </div>
         <div className="flex items-center gap-2.5 shrink-0">
+          {isGlslFrag && onOpenGlslInLab && (
+            <button
+              type="button"
+              data-testid="code-block-run-glsl"
+              onClick={() => onOpenGlslInLab(code)}
+              title="Open this fragment shader in the right-side GLSL Lab"
+              className="font-mono text-[10.5px] text-cyan-300 hover:text-white inline-flex items-center gap-1 transition-colors cursor-pointer"
+            >
+              <Play className="w-3 h-3" />
+              <span>GLSL Lab</span>
+            </button>
+          )}
           {playableInfo.playable && (
             <>
               <button
@@ -387,6 +404,7 @@ export function ThreadMessageContent({
   highlightQuery = '',
   onSelectImage,
   onSelectAsset,
+  onOpenGlslInLab,
 }: ThreadMessageContentProps) {
   const cleanQuery = highlightQuery.trim();
   const gameAssets = useMemo(
@@ -455,6 +473,7 @@ export function ThreadMessageContent({
               highlightQuery={cleanQuery}
               previewAssetKey={previewKey}
               onOpenInStage={onSelectAsset}
+              onOpenGlslInLab={onOpenGlslInLab}
             />
           );
         }

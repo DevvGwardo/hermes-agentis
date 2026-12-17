@@ -206,6 +206,33 @@ function createChannelOverrideMaterial(
   });
 }
 
+function createHumanScaleReference(): THREE.Group {
+  const group = new THREE.Group();
+  group.name = '__human_scale_ref_1_8m__';
+  const mat = new THREE.MeshStandardMaterial({
+    color: 0x38bdf8,
+    roughness: 0.55,
+    metalness: 0.1,
+    transparent: true,
+    opacity: 0.34,
+  });
+
+  // Total height = 1.80m (legs 0.88m + torso 0.62m + neck/head 0.30m)
+  const addPart = (geo: THREE.BufferGeometry, x: number, y: number, z: number) => {
+    const m = new THREE.Mesh(geo, mat);
+    m.position.set(x, y, z);
+    group.add(m);
+  };
+
+  addPart(new THREE.CylinderGeometry(0.065, 0.055, 0.88, 10), -0.1, 0.44, 0);
+  addPart(new THREE.CylinderGeometry(0.065, 0.055, 0.88, 10), 0.1, 0.44, 0);
+  addPart(new THREE.BoxGeometry(0.38, 0.60, 0.20), 0, 1.18, 0);
+  addPart(new THREE.CylinderGeometry(0.048, 0.042, 0.64, 10), -0.25, 1.15, 0);
+  addPart(new THREE.CylinderGeometry(0.048, 0.042, 0.64, 10), 0.25, 1.15, 0);
+  addPart(new THREE.SphereGeometry(0.115, 14, 12), 0, 1.685, 0);
+  return group;
+}
+
 function disposeObject3D(root: THREE.Object3D): void {
   root.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
@@ -253,6 +280,7 @@ export function GameModelViewer({
   const [showAxes, setShowAxes] = useState(false);
   const [showBBox, setShowBBox] = useState(false);
   const [showSkeleton, setShowSkeleton] = useState(false);
+  const [showScaleRef, setShowScaleRef] = useState(false);
   const [boneCount, setBoneCount] = useState(0);
   const [autoRotate, setAutoRotate] = useState(false);
   const [lighting, setLighting] = useState<LightingPreset>('studio');
@@ -271,6 +299,7 @@ export function GameModelViewer({
     showAxes,
     showBBox,
     showSkeleton,
+    showScaleRef,
     autoRotate,
     lighting,
     activeClipIdx,
@@ -283,6 +312,7 @@ export function GameModelViewer({
     showAxes,
     showBBox,
     showSkeleton,
+    showScaleRef,
     autoRotate,
     lighting,
     activeClipIdx,
@@ -302,7 +332,7 @@ export function GameModelViewer({
 
   useEffect(() => {
     sceneApiRef.current?.applyVisualFlags();
-  }, [shadingMode, showGrid, showAxes, showBBox, showSkeleton, autoRotate, lighting]);
+  }, [shadingMode, showGrid, showAxes, showBBox, showSkeleton, showScaleRef, autoRotate, lighting]);
 
   useEffect(() => {
     sceneApiRef.current?.selectClip(activeClipIdx);
@@ -419,6 +449,9 @@ export function GameModelViewer({
 
     let boxHelper: THREE.BoxHelper | null = null;
     let skeletonHelper: THREE.SkeletonHelper | null = null;
+    const scaleRefGroup = createHumanScaleReference();
+    scaleRefGroup.visible = stateRef.current.showScaleRef;
+    scene.add(scaleRefGroup);
     let loadedRoot: THREE.Object3D | null = null;
     let mixer: THREE.AnimationMixer | null = null;
     let clips: THREE.AnimationClip[] = [];
@@ -472,6 +505,7 @@ export function GameModelViewer({
       axesHelper.visible = s.showAxes;
       if (boxHelper) boxHelper.visible = s.showBBox;
       if (skeletonHelper) skeletonHelper.visible = s.showSkeleton;
+      scaleRefGroup.visible = s.showScaleRef;
       controls.autoRotate = s.autoRotate;
       controls.autoRotateSpeed = 2.2;
 
@@ -690,6 +724,7 @@ export function GameModelViewer({
       const gridScale = Math.max(1, Math.ceil(frameRadius * 1.2));
       gridHelper.scale.set(gridScale, 1, gridScale);
       axesHelper.scale.setScalar(Math.max(0.5, frameRadius * 0.7));
+      scaleRefGroup.position.set(-Math.max(size.x * 0.6 + 0.55, 1.05), 0, 0);
 
       if (loadedClips.length > 0) {
         clips = loadedClips;
@@ -867,6 +902,8 @@ export function GameModelViewer({
         scene.remove(skeletonHelper);
         skeletonHelper.geometry.dispose();
       }
+      scene.remove(scaleRefGroup);
+      disposeObject3D(scaleRefGroup);
       if (loadedRoot) {
         scene.remove(loadedRoot);
         disposeObject3D(loadedRoot);
@@ -1064,6 +1101,20 @@ export function GameModelViewer({
             }`}
           >
             BBox
+          </button>
+          <button
+            type="button"
+            data-testid="game-model-scale-ref-toggle"
+            onClick={() => setShowScaleRef((sr) => !sr)}
+            aria-pressed={showScaleRef}
+            title="Toggle 1.8m human scale reference silhouette"
+            className={`h-6 px-1.5 rounded-md border font-mono text-[10px] transition-colors cursor-pointer ${
+              showScaleRef
+                ? 'border-cyan-400/55 bg-cyan-500/20 text-cyan-100'
+                : 'border-white/10 bg-white/[0.03] text-zinc-400 hover:text-white'
+            }`}
+          >
+            1.8m
           </button>
           {boneCount > 0 && (
             <button
