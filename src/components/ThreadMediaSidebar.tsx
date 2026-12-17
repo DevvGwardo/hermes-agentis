@@ -46,6 +46,7 @@ import { pickDefaultComparePartner } from '../utils/gameStageTools';
 import { AssetCompareView } from './AssetCompareView';
 import { AudioWaveformPlayer } from './AudioWaveformPlayer';
 import { GameModelViewer } from './GameModelViewer';
+import { ShaderPlayground } from './ShaderPlayground';
 import { SpriteSheetAnimator } from './SpriteSheetAnimator';
 
 interface WorkspaceDirFile {
@@ -146,7 +147,7 @@ export function ThreadMediaSidebar({
   onDropAssetFiles,
   onSendSnapshotToChat,
 }: ThreadMediaSidebarProps) {
-  const [panelTab, setPanelTab] = useState<'stage' | 'live' | 'files'>('stage');
+  const [panelTab, setPanelTab] = useState<'stage' | 'live' | 'shader' | 'files'>('stage');
   const [autoWatch, setAutoWatch] = useState(true);
   const [justAutoReloaded, setJustAutoReloaded] = useState(false);
   const [liveUrlInput, setLiveUrlInput] = useState('http://localhost:5173');
@@ -601,6 +602,19 @@ export function ThreadMediaSidebar({
               </button>
               <button
                 type="button"
+                data-testid="stage-tab-shader"
+                onClick={() => setPanelTab('shader')}
+                className={`px-2 py-1 rounded-md font-mono text-[10.5px] inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                  panelTab === 'shader'
+                    ? 'bg-[rgba(var(--ui-accent-rgb),0.22)] text-white'
+                    : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                <Sparkles className="w-3 h-3" />
+                <span>GLSL</span>
+              </button>
+              <button
+                type="button"
                 data-testid="stage-tab-files"
                 onClick={() => setPanelTab('files')}
                 className={`px-2 py-1 rounded-md font-mono text-[10.5px] inline-flex items-center gap-1 transition-colors cursor-pointer ${
@@ -795,6 +809,11 @@ export function ThreadMediaSidebar({
               </div>
             </div>
           </div>
+        )}
+
+        {/* ===================== GLSL SHADER PLAYGROUND TAB ===================== */}
+        {panelTab === 'shader' && (
+          <ShaderPlayground onSendSnapshotToChat={onSendSnapshotToChat} />
         )}
 
         {/* ===================== WORKSPACE FILES BROWSER TAB ===================== */}
