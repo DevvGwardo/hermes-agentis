@@ -29,13 +29,15 @@ import {
 import {
   auditModelBudget,
   buildOptimizationPrompt,
+  computeContactSheetLayout,
+  TURNAROUND_VIEWS,
   type ModelBudgetProfile,
   type TextureDimInfo,
 } from '../utils/gameStageTools';
 import { buildLocalDirAssetUrl, withAssetCacheBust } from '../utils/threadAssets';
 
 export type LightingPreset = 'studio' | 'sunset' | 'night' | 'unlit';
-export type CameraPreset = 'hero' | 'front' | 'side' | 'top';
+export type CameraPreset = 'hero' | 'front' | 'back' | 'left' | 'right' | 'side' | 'top';
 export type ShadingMode =
   | 'pbr'
   | 'normals'
@@ -298,6 +300,7 @@ export function GameModelViewer({
   const [autoRotate, setAutoRotate] = useState(false);
   const [lighting, setLighting] = useState<LightingPreset>('studio');
   const [sentSnap, setSentSnap] = useState(false);
+  const [sentSheet, setSentSheet] = useState(false);
 
   const [clipNames, setClipNames] = useState<string[]>([]);
   const [activeClipIdx, setActiveClipIdx] = useState(0);
@@ -339,6 +342,7 @@ export function GameModelViewer({
     selectClip: (idx: number) => void;
     seekAnim: (timeSec: number) => void;
     captureDataUrl: () => string;
+    captureTurnaroundSheet: (title: string, subtitle: string) => string;
     toggleMeshVisibility: (uuid: string) => void;
     showAllMeshes: () => void;
   } | null>(null);
@@ -499,7 +503,11 @@ export function GameModelViewer({
       const target = new THREE.Vector3(0, frameCenterY, 0);
       if (preset === 'front') {
         camera.position.set(0, frameCenterY, dist);
-      } else if (preset === 'side') {
+      } else if (preset === 'back') {
+        camera.position.set(0, frameCenterY, -dist);
+      } else if (preset === 'left') {
+        camera.position.set(-dist, frameCenterY, 0);
+      } else if (preset === 'side' || preset === 'right') {
         camera.position.set(dist, frameCenterY, 0);
       } else if (preset === 'top') {
         camera.position.set(0, frameCenterY + dist * 1.15, 0.001);
@@ -624,6 +632,119 @@ export function GameModelViewer({
       return renderer.domElement.toDataURL('image/png');
     };
 
+    const captureTurnaroundSheet = (title: string, subtitle: string) => {
+      const savedPos = camera.position.clone();
+      const savedTarget = controls.target.clone();
+      const savedAutoRotate = controls.autoRotate;
+      const savedDamping = controls.enableDamping;
+
+      controls.autoRotate = false;
+      controls.enableDamping = false;
+
+      const layout = computeContactSheetLayout({
+        cellWidth: 480,
+        cellHeight: 320,
+        cols: 3,
+        rows: 2,
+        headerHeight: 44,
+        gap: 8,
+      });
+
+      const sheet = document.createElement('canvas');
+      sheet.width = layout.totalWidth;
+      sheet.height = layout.totalHeight;
+      const ctx = sheet.getContext('2d');
+      if (!ctx) {
+        controls.autoRotate = savedAutoRotate;
+        controls.enableDamping = savedDamping;
+        return captureDataUrl();
+      }
+
+      ctx.fillStyle = '#07090E';
+      ctx.fillRect(0, 0, sheet.width, sheet.height);
+
+      // Header bar
+      ctx.fillStyle = '#0B0F1A';
+      ctx.fillRect(0, 0, sheet.width, layout.headerHeight);
+      ctx.strokeStyle = 'rgba(255,255,255,0.10)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, layout.headerHeight - 0.5);
+      ctx.lineTo(sheet.width, layout.headerHeight - 0.5);
+      ctx.stroke();
+
+      ctx.font = '600 14px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.fillStyle = '#F4F4F5';
+      ctx.textBaseline = 'middle';
+      ctx.textAlign = 'left';
+      ctx.fillText(`6-VIEW TURNAROUND · ${title}`, 14, layout.headerHeight / 2);
+
+      if (subtitle) {
+        ctx.font = '500 12px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.fillStyle = '#A1A1AA';
+        ctx.textAlign = 'right';
+        ctx.fillText(subtitle, sheet.width - 14, layout.headerHeight / 2);
+      }
+
+      const srcW = renderer.domElement.width || 1;
+      const srcH = renderer.domElement.height || 1;
+
+      TURNAROUND_VIEWS.forEach((view, idx) => {
+        const cell = layout.cells[idx];
+        if (!cell) return;
+        fitCamera(view.preset);
+        renderer.render(scene, camera);
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(cell.x, cell.y, cell.width, cell.height);
+        ctx.clip();
+
+        ctx.fillStyle = '#07090E';
+        ctx.fillRect(cell.x, cell.y, cell.width, cell.height);
+
+        // Aspect-fit source WebGL canvas into the cell without distortion
+        const scale = Math.min(cell.width / srcW, cell.height / srcH);
+        const drawW = srcW * scale;
+        const drawH = srcH * scale;
+        const drawX = cell.x + (cell.width - drawW) / 2;
+        const drawY = cell.y + (cell.height - drawH) / 2;
+        ctx.drawImage(renderer.domElement, drawX, drawY, drawW, drawH);
+
+        // Angle pill badge
+        ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace';
+        const textW = ctx.measureText(view.label).width;
+        const badgeW = textW + 14;
+        const badgeH = 20;
+        ctx.fillStyle = 'rgba(0,0,0,0.72)';
+        ctx.fillRect(cell.x + 8, cell.y + 8, badgeW, badgeH);
+        ctx.strokeStyle = 'rgba(255,255,255,0.16)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(cell.x + 8.5, cell.y + 8.5, badgeW - 1, badgeH - 1);
+        ctx.fillStyle = '#E4E4E7';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(view.label, cell.x + 15, cell.y + 8 + badgeH / 2);
+
+        ctx.restore();
+
+        // Cell frame border
+        ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(cell.x + 0.5, cell.y + 0.5, cell.width - 1, cell.height - 1);
+      });
+
+      // Restore user camera seamlessly
+      camera.position.copy(savedPos);
+      controls.target.copy(savedTarget);
+      controls.autoRotate = savedAutoRotate;
+      controls.enableDamping = savedDamping;
+      controls.update();
+      renderer.render(scene, camera);
+
+      return sheet.toDataURL('image/png');
+    };
+
     const toggleMeshVisibility = (uuid: string) => {
       const mesh = meshByUuid.get(uuid);
       if (!mesh) return;
@@ -646,6 +767,7 @@ export function GameModelViewer({
       selectClip,
       seekAnim,
       captureDataUrl,
+      captureTurnaroundSheet,
       toggleMeshVisibility,
       showAllMeshes,
     };
@@ -991,6 +1113,30 @@ export function GameModelViewer({
     window.setTimeout(() => setSentSnap(false), 1600);
   };
 
+  const handleTurnaroundSheet = async (downloadOnly = false) => {
+    const subtitle = stats
+      ? `${formatCompactCount(stats.triangles)} tris · ${stats.meshes} ${
+          stats.meshes === 1 ? 'mesh' : 'meshes'
+        } · ${formatDim(stats.width)}×${formatDim(stats.height)}×${formatDim(stats.depth)}m`
+      : '';
+    const dataUrl = sceneApiRef.current?.captureTurnaroundSheet(filename, subtitle);
+    if (!dataUrl) return;
+    const stem = filename.replace(/\.[^.]+$/, '') || 'model';
+    const sheetName = `${stem}-6view-sheet.png`;
+    if (downloadOnly || !onSendSnapshotToChat) {
+      const a = document.createElement('a');
+      a.href = dataUrl;
+      a.download = sheetName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      return;
+    }
+    await onSendSnapshotToChat(dataUrl, sheetName);
+    setSentSheet(true);
+    window.setTimeout(() => setSentSheet(false), 1800);
+  };
+
   const hiddenMeshCount = meshNodes.filter((n) => !n.visible).length;
   const audit = stats
     ? auditModelBudget({
@@ -1058,7 +1204,7 @@ export function GameModelViewer({
         {/* Top-Right Camera Presets */}
         {!loading && !error && (
           <div className="absolute top-2 right-2 z-10 flex items-center gap-1">
-            {(['hero', 'front', 'side', 'top'] as const).map((preset) => (
+            {(['hero', 'front', 'back', 'side', 'top'] as const).map((preset) => (
               <button
                 key={preset}
                 type="button"
@@ -1286,6 +1432,29 @@ export function GameModelViewer({
           >
             <Camera className="w-2.5 h-2.5" />
             <span>Snap</span>
+          </button>
+          <button
+            type="button"
+            data-testid="game-model-6view-sheet"
+            onClick={(e) => void handleTurnaroundSheet(e.shiftKey)}
+            title={
+              onSendSnapshotToChat
+                ? 'Render 6-angle turnaround contact sheet and attach to chat (Shift+click to download PNG)'
+                : 'Download 6-angle turnaround contact sheet PNG'
+            }
+            className="h-6 px-2 rounded-md border border-sky-400/35 bg-sky-500/14 hover:bg-sky-500/24 font-mono text-[10px] text-sky-200 hover:text-white inline-flex items-center gap-1 transition-colors cursor-pointer"
+          >
+            {sentSheet ? (
+              <>
+                <Check className="w-2.5 h-2.5" />
+                <span>6-View ✓</span>
+              </>
+            ) : (
+              <>
+                <Grid className="w-2.5 h-2.5" />
+                <span>6-View</span>
+              </>
+            )}
           </button>
           {onSendSnapshotToChat && (
             <button

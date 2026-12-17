@@ -347,3 +347,109 @@ export function buildOptimizationPrompt(
     .join('\n');
   return `Optimize 3D asset \`${target}\` for ${audit.profile.toUpperCase()} target (current grade ${audit.grade}):\n${bullets}`;
 }
+
+export type TurnaroundCameraPreset = 'hero' | 'front' | 'back' | 'left' | 'right' | 'top';
+
+export interface TurnaroundViewSpec {
+  preset: TurnaroundCameraPreset;
+  label: string;
+}
+
+export const TURNAROUND_VIEWS: ReadonlyArray<TurnaroundViewSpec> = [
+  { preset: 'hero', label: '3/4 HERO' },
+  { preset: 'front', label: 'FRONT' },
+  { preset: 'back', label: 'BACK' },
+  { preset: 'left', label: 'LEFT' },
+  { preset: 'right', label: 'RIGHT' },
+  { preset: 'top', label: 'TOP' },
+];
+
+export interface ContactSheetCellRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  col: number;
+  row: number;
+}
+
+export interface ContactSheetLayout {
+  totalWidth: number;
+  totalHeight: number;
+  headerHeight: number;
+  gap: number;
+  cells: ContactSheetCellRect[];
+}
+
+/**
+ * Computes deterministic pixel rectangles for a labeled multi-angle turnaround contact sheet.
+ */
+export function computeContactSheetLayout(opts: {
+  cellWidth: number;
+  cellHeight: number;
+  cols?: number;
+  rows?: number;
+  headerHeight?: number;
+  gap?: number;
+}): ContactSheetLayout {
+  const cellWidth = Math.max(64, Math.floor(opts.cellWidth) || 480);
+  const cellHeight = Math.max(64, Math.floor(opts.cellHeight) || 320);
+  const cols = Math.max(1, Math.min(6, Math.floor(opts.cols ?? 3) || 3));
+  const rows = Math.max(1, Math.min(6, Math.floor(opts.rows ?? 2) || 2));
+  const headerHeight = Math.max(0, Math.floor(opts.headerHeight ?? 42));
+  const gap = Math.max(0, Math.floor(opts.gap ?? 8));
+
+  const totalWidth = gap + cols * (cellWidth + gap);
+  const totalHeight = headerHeight + gap + rows * (cellHeight + gap);
+  const cells: ContactSheetCellRect[] = [];
+
+  for (let r = 0; r < rows; r += 1) {
+    for (let c = 0; c < cols; c += 1) {
+      cells.push({
+        x: gap + c * (cellWidth + gap),
+        y: headerHeight + gap + r * (cellHeight + gap),
+        width: cellWidth,
+        height: cellHeight,
+        col: c,
+        row: r,
+      });
+    }
+  }
+
+  return { totalWidth, totalHeight, headerHeight, gap, cells };
+}
+
+export type TextureChannelMode = 'rgb' | 'r' | 'g' | 'b' | 'a';
+
+/**
+ * SVG feColorMatrix values for grayscale isolation of individual R/G/B/A texture channels
+ * (ideal for inspecting packed ORM/ARM PBR maps and sprite alpha masks without CORS taint).
+ */
+export const TEXTURE_CHANNEL_MATRIX: Record<Exclude<TextureChannelMode, 'rgb'>, string> = {
+  r: '1 0 0 0 0  1 0 0 0 0  1 0 0 0 0  0 0 0 1 0',
+  g: '0 1 0 0 0  0 1 0 0 0  0 1 0 0 0  0 0 0 1 0',
+  b: '0 0 1 0 0  0 0 1 0 0  0 0 1 0 0  0 0 0 1 0',
+  a: '0 0 0 1 0  0 0 0 1 0  0 0 0 1 0  0 0 0 0 1',
+};
+
+const TEXTURE_CHANNEL_ORDER: ReadonlyArray<TextureChannelMode> = ['rgb', 'r', 'g', 'b', 'a'];
+
+export function nextTextureChannel(current: TextureChannelMode): TextureChannelMode {
+  const idx = TEXTURE_CHANNEL_ORDER.indexOf(current);
+  return TEXTURE_CHANNEL_ORDER[(idx + 1) % TEXTURE_CHANNEL_ORDER.length] ?? 'rgb';
+}
+
+export function formatTextureChannelLabel(mode: TextureChannelMode): string {
+  switch (mode) {
+    case 'r':
+      return 'R';
+    case 'g':
+      return 'G';
+    case 'b':
+      return 'B';
+    case 'a':
+      return 'A';
+    default:
+      return 'RGB';
+  }
+}
