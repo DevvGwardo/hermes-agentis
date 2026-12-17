@@ -3,13 +3,19 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
+import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {
   Box,
   Camera,
+  Check,
+  Eye,
+  EyeOff,
   Grid,
+  Layers,
   Loader2,
+  MessageSquarePlus,
   Pause,
   Play,
   RefreshCw,
@@ -17,9 +23,11 @@ import {
   Sun,
   Triangle,
 } from 'lucide-react';
+import { buildLocalDirAssetUrl, withAssetCacheBust } from '../utils/threadAssets';
 
 export type LightingPreset = 'studio' | 'sunset' | 'night' | 'unlit';
 export type CameraPreset = 'hero' | 'front' | 'side' | 'top';
+export type ShadingMode = 'pbr' | 'normals' | 'clay' | 'uv' | 'wire-overlay';
 
 export interface ModelStats {
   triangles: number;
@@ -32,14 +40,24 @@ export interface ModelStats {
   depth: number;
 }
 
+export interface MeshNodeInfo {
+  uuid: string;
+  name: string;
+  triangles: number;
+  visible: boolean;
+}
+
 interface GameModelViewerProps {
   src: string;
+  rawSource?: string;
+  isLocalFile?: boolean;
   filename: string;
   extension: string;
   reloadNonce?: number;
   compact?: boolean;
   className?: string;
   onStatsReady?: (stats: ModelStats) => void;
+  onSendSnapshotToChat?: (dataUri: string, filename: string) => Promise<void> | void;
 }
 
 function formatCompactCount(n: number): string {
@@ -53,6 +71,41 @@ function formatDim(n: number): string {
   if (n >= 100) return n.toFixed(0);
   if (n >= 10) return n.toFixed(1);
   return n.toFixed(2);
+}
+
+function createUvCheckerTexture(): THREE.CanvasTexture {
+  const size = 512;
+  const cells = 8;
+  const cellPx = size / cells;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const palette = ['#1e293b', '#334155', '#0f766e', '#1d4ed8'];
+    for (let y = 0; y < cells; y += 1) {
+      for (let x = 0; x < cells; x += 1) {
+        const isEven = (x + y) % 2 === 0;
+        ctx.fillStyle = isEven ? '#e2e8f0' : palette[(x + y * 2) % palette.length];
+        ctx.fillRect(x * cellPx, y * cellPx, cellPx, cellPx);
+        ctx.strokeStyle = 'rgba(15,23,42,0.45)';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(x * cellPx + 1, y * cellPx + 1, cellPx - 2, cellPx - 2);
+        ctx.fillStyle = isEven ? '#0f172a' : '#f8fafc';
+        ctx.font = 'bold 18px monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        const label = `${String.fromCharCode(65 + x)}${y + 1}`;
+        ctx.fillText(label, x * cellPx + cellPx / 2, y * cellPx + cellPx / 2);
+      }
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 4;
+  return tex;
 }
 
 function disposeObject3D(root: THREE.Object3D): void {
@@ -78,34 +131,41 @@ function disposeObject3D(root: THREE.Object3D): void {
 
 export function GameModelViewer({
   src,
+  rawSource,
+  isLocalFile = false,
   filename,
   extension,
   reloadNonce = 0,
   compact = false,
   className = '',
   onStatsReady,
+  onSendSnapshotToChat,
 }: GameModelViewerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [stats, setStats] = useState<ModelStats | null>(null);
+  const [meshNodes, setMeshNodes] = useState<MeshNodeInfo[]>([]);
+  const [meshTreeOpen, setMeshTreeOpen] = useState(false);
 
-  const [wireframe, setWireframe] = useState(false);
+  const [shadingMode, setShadingMode] = useState<ShadingMode>('pbr');
   const [showGrid, setShowGrid] = useState(true);
   const [showAxes, setShowAxes] = useState(false);
+  const [showBBox, setShowBBox] = useState(false);
   const [autoRotate, setAutoRotate] = useState(false);
   const [lighting, setLighting] = useState<LightingPreset>('studio');
+  const [sentSnap, setSentSnap] = useState(false);
 
   const [clipNames, setClipNames] = useState<string[]>([]);
   const [activeClipIdx, setActiveClipIdx] = useState(0);
   const [playingAnim, setPlayingAnim] = useState(true);
   const [animSpeed, setAnimSpeed] = useState(1);
 
-  // Refs to synchronize React state with the live Three.js loop without recreating WebGL context
   const stateRef = useRef({
-    wireframe,
+    shadingMode,
     showGrid,
     showAxes,
+    showBBox,
     autoRotate,
     lighting,
     activeClipIdx,
@@ -113,9 +173,10 @@ export function GameModelViewer({
     animSpeed,
   });
   stateRef.current = {
-    wireframe,
+    shadingMode,
     showGrid,
     showAxes,
+    showBBox,
     autoRotate,
     lighting,
     activeClipIdx,
@@ -127,12 +188,14 @@ export function GameModelViewer({
     setCameraPreset: (preset: CameraPreset) => void;
     applyVisualFlags: () => void;
     selectClip: (idx: number) => void;
-    captureSnapshot: () => void;
+    captureDataUrl: () => string;
+    toggleMeshVisibility: (uuid: string) => void;
+    showAllMeshes: () => void;
   } | null>(null);
 
   useEffect(() => {
     sceneApiRef.current?.applyVisualFlags();
-  }, [wireframe, showGrid, showAxes, autoRotate, lighting]);
+  }, [shadingMode, showGrid, showAxes, showBBox, autoRotate, lighting]);
 
   useEffect(() => {
     sceneApiRef.current?.selectClip(activeClipIdx);
@@ -146,6 +209,7 @@ export function GameModelViewer({
     setLoading(true);
     setError(null);
     setStats(null);
+    setMeshNodes([]);
     setClipNames([]);
     setActiveClipIdx(0);
 
@@ -197,6 +261,25 @@ export function GameModelViewer({
     controls.minDistance = 0.05;
     controls.maxDistance = 500;
 
+    // Debug materials (disposed on unmount)
+    const normalMat = new THREE.MeshNormalMaterial({ flatShading: false });
+    const clayMat = new THREE.MeshStandardMaterial({
+      color: 0xd4d4d8,
+      roughness: 0.78,
+      metalness: 0.05,
+    });
+    const uvTexture = createUvCheckerTexture();
+    const uvMat = new THREE.MeshStandardMaterial({
+      map: uvTexture,
+      roughness: 0.65,
+      metalness: 0.05,
+    });
+    const wireOverlayMat = new THREE.LineBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.55,
+    });
+
     // Lights
     const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x1e293b, 0.9);
     scene.add(hemiLight);
@@ -223,12 +306,17 @@ export function GameModelViewer({
     axesHelper.visible = stateRef.current.showAxes;
     scene.add(axesHelper);
 
+    let boxHelper: THREE.BoxHelper | null = null;
     let loadedRoot: THREE.Object3D | null = null;
     let mixer: THREE.AnimationMixer | null = null;
     let clips: THREE.AnimationClip[] = [];
     let currentAction: THREE.AnimationAction | null = null;
     let frameRadius = 2.0;
     let frameCenterY = 0.75;
+
+    const originalMaterials = new Map<THREE.Mesh, THREE.Material | THREE.Material[]>();
+    const wireOverlays: THREE.LineSegments[] = [];
+    const meshByUuid = new Map<string, THREE.Mesh>();
 
     const fitCamera = (preset: CameraPreset) => {
       const dist = Math.max(frameRadius * 2.35, 0.6);
@@ -253,6 +341,7 @@ export function GameModelViewer({
       const s = stateRef.current;
       gridHelper.visible = s.showGrid;
       axesHelper.visible = s.showAxes;
+      if (boxHelper) boxHelper.visible = s.showBBox;
       controls.autoRotate = s.autoRotate;
       controls.autoRotateSpeed = 2.2;
 
@@ -296,7 +385,6 @@ export function GameModelViewer({
         unlitAmbient.intensity = 0;
         renderer.toneMappingExposure = 1.0;
       } else {
-        // unlit / flat albedo check
         scene.background = new THREE.Color(0x11141c);
         scene.environment = null;
         hemiLight.intensity = 0;
@@ -306,17 +394,21 @@ export function GameModelViewer({
         renderer.toneMappingExposure = 1.0;
       }
 
-      if (loadedRoot) {
-        loadedRoot.traverse((obj) => {
-          const mesh = obj as THREE.Mesh;
-          if (!mesh.isMesh || !mesh.material) return;
-          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-          for (const m of mats) {
-            if ('wireframe' in m) {
-              (m as THREE.MeshStandardMaterial).wireframe = s.wireframe;
-            }
-          }
-        });
+      // Apply shading debug mode cleanly without mutating original materials
+      for (const [mesh, origMat] of originalMaterials.entries()) {
+        if (s.shadingMode === 'normals') {
+          mesh.material = normalMat;
+        } else if (s.shadingMode === 'clay') {
+          mesh.material = clayMat;
+        } else if (s.shadingMode === 'uv') {
+          mesh.material = uvMat;
+        } else {
+          mesh.material = origMat;
+        }
+      }
+
+      for (const overlay of wireOverlays) {
+        overlay.visible = s.shadingMode === 'wire-overlay';
       }
     };
 
@@ -330,23 +422,34 @@ export function GameModelViewer({
       currentAction.reset().play();
     };
 
-    const captureSnapshot = () => {
+    const captureDataUrl = () => {
       renderer.render(scene, camera);
-      const dataUrl = renderer.domElement.toDataURL('image/png');
-      const a = document.createElement('a');
-      a.href = dataUrl;
-      const stem = filename.replace(/\.[^.]+$/, '') || 'model';
-      a.download = `${stem}-snapshot.png`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
+      return renderer.domElement.toDataURL('image/png');
+    };
+
+    const toggleMeshVisibility = (uuid: string) => {
+      const mesh = meshByUuid.get(uuid);
+      if (!mesh) return;
+      mesh.visible = !mesh.visible;
+      setMeshNodes((prev) =>
+        prev.map((n) => (n.uuid === uuid ? { ...n, visible: mesh.visible } : n))
+      );
+    };
+
+    const showAllMeshes = () => {
+      for (const mesh of meshByUuid.values()) {
+        mesh.visible = true;
+      }
+      setMeshNodes((prev) => prev.map((n) => ({ ...n, visible: true })));
     };
 
     sceneApiRef.current = {
       setCameraPreset: fitCamera,
       applyVisualFlags,
       selectClip,
-      captureSnapshot,
+      captureDataUrl,
+      toggleMeshVisibility,
+      showAllMeshes,
     };
 
     const attachLoadedModel = (root: THREE.Object3D, loadedClips: THREE.AnimationClip[]) => {
@@ -355,11 +458,11 @@ export function GameModelViewer({
         return;
       }
 
-      // Compute raw stats & bounding box before centering
       let triangles = 0;
       let vertices = 0;
       let meshes = 0;
       const matSet = new Set<THREE.Material>();
+      const collectedNodes: MeshNodeInfo[] = [];
 
       root.traverse((obj) => {
         const mesh = obj as THREE.Mesh;
@@ -367,17 +470,38 @@ export function GameModelViewer({
         meshes += 1;
         mesh.castShadow = true;
         mesh.receiveShadow = true;
+
         const pos = mesh.geometry.attributes.position;
         if (pos) vertices += pos.count;
+        let meshTris = 0;
         if (mesh.geometry.index) {
-          triangles += Math.round(mesh.geometry.index.count / 3);
+          meshTris = Math.round(mesh.geometry.index.count / 3);
         } else if (pos) {
-          triangles += Math.round(pos.count / 3);
+          meshTris = Math.round(pos.count / 3);
         }
+        triangles += meshTris;
+
         if (mesh.material) {
+          originalMaterials.set(mesh, mesh.material);
           const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
           for (const m of mats) matSet.add(m);
         }
+
+        // Attach hidden wireframe overlay child for Wire+ inspection
+        const wireGeo = new THREE.WireframeGeometry(mesh.geometry);
+        const wireLines = new THREE.LineSegments(wireGeo, wireOverlayMat);
+        wireLines.visible = stateRef.current.shadingMode === 'wire-overlay';
+        wireLines.renderOrder = 2;
+        mesh.add(wireLines);
+        wireOverlays.push(wireLines);
+
+        meshByUuid.set(mesh.uuid, mesh);
+        collectedNodes.push({
+          uuid: mesh.uuid,
+          name: mesh.name || `Mesh ${meshes}`,
+          triangles: meshTris,
+          visible: mesh.visible,
+        });
       });
 
       const box = new THREE.Box3().setFromObject(root);
@@ -386,7 +510,6 @@ export function GameModelViewer({
       box.getSize(size);
       box.getCenter(center);
 
-      // Center horizontally and rest bottom on y=0 ground plane
       root.position.x -= center.x;
       root.position.z -= center.z;
       root.position.y -= box.min.y;
@@ -394,12 +517,15 @@ export function GameModelViewer({
       scene.add(root);
       loadedRoot = root;
 
+      boxHelper = new THREE.BoxHelper(root, 0x38bdf8);
+      boxHelper.visible = stateRef.current.showBBox;
+      scene.add(boxHelper);
+
       const sphere = new THREE.Sphere();
       new THREE.Box3().setFromObject(root).getBoundingSphere(sphere);
       frameRadius = Math.max(sphere.radius, 0.25);
       frameCenterY = Math.max(size.y * 0.5, 0.1);
 
-      // Scale grid proportionally to model footprint
       const gridScale = Math.max(1, Math.ceil(frameRadius * 1.2));
       gridHelper.scale.set(gridScale, 1, gridScale);
       axesHelper.scale.setScalar(Math.max(0.5, frameRadius * 0.7));
@@ -422,6 +548,7 @@ export function GameModelViewer({
         depth: size.z,
       };
       setStats(computedStats);
+      setMeshNodes(collectedNodes);
       onStatsReady?.(computedStats);
 
       applyVisualFlags();
@@ -440,38 +567,67 @@ export function GameModelViewer({
       setLoading(false);
     };
 
+    // For local multi-file .gltf and .obj, use path-scoped /api/hermes/local-dir so
+    // Three.js resolves sibling .bin, .mtl, and texture files automatically!
+    const siblingBaseUrl =
+      isLocalFile && rawSource && (ext === '.gltf' || ext === '.obj')
+        ? buildLocalDirAssetUrl(rawSource)
+        : null;
+    const effectiveSrc = siblingBaseUrl
+      ? withAssetCacheBust(siblingBaseUrl, reloadNonce)
+      : src;
+
     if (ext === '.glb' || ext === '.gltf') {
       const loader = new GLTFLoader();
       loader.load(
-        src,
+        effectiveSrc,
         (gltf) => attachLoadedModel(gltf.scene, gltf.animations || []),
         undefined,
         onLoadError
       );
     } else if (ext === '.obj') {
-      const loader = new OBJLoader();
-      loader.load(
-        src,
-        (obj) => {
-          obj.traverse((child) => {
-            const mesh = child as THREE.Mesh;
-            if (mesh.isMesh && !mesh.material) {
-              mesh.material = new THREE.MeshStandardMaterial({
-                color: 0xcbd5e1,
-                roughness: 0.55,
-                metalness: 0.15,
-              });
-            }
-          });
-          attachLoadedModel(obj, []);
-        },
-        undefined,
-        onLoadError
-      );
+      const loadObj = (materials?: MTLLoader.MaterialCreator) => {
+        const loader = new OBJLoader();
+        if (materials) loader.setMaterials(materials);
+        loader.load(
+          effectiveSrc,
+          (obj) => {
+            obj.traverse((child) => {
+              const mesh = child as THREE.Mesh;
+              if (mesh.isMesh && !mesh.material) {
+                mesh.material = new THREE.MeshStandardMaterial({
+                  color: 0xcbd5e1,
+                  roughness: 0.55,
+                  metalness: 0.15,
+                });
+              }
+            });
+            attachLoadedModel(obj, []);
+          },
+          undefined,
+          onLoadError
+        );
+      };
+
+      if (siblingBaseUrl) {
+        const mtlUrl = siblingBaseUrl.replace(/\.obj$/i, '.mtl');
+        const mtlLoader = new MTLLoader();
+        mtlLoader.load(
+          withAssetCacheBust(mtlUrl, reloadNonce),
+          (materials) => {
+            materials.preload();
+            loadObj(materials);
+          },
+          undefined,
+          () => loadObj()
+        );
+      } else {
+        loadObj();
+      }
     } else if (ext === '.stl') {
       const loader = new STLLoader();
       loader.load(
-        src,
+        effectiveSrc,
         (geometry) => {
           geometry.computeVertexNormals();
           const mat = new THREE.MeshStandardMaterial({
@@ -522,10 +678,26 @@ export function GameModelViewer({
       window.cancelAnimationFrame(rafId);
       resizeObserver.disconnect();
       controls.dispose();
+      // Restore original materials before disposing root so shared debug mats aren't double-disposed
+      for (const [mesh, origMat] of originalMaterials.entries()) {
+        mesh.material = origMat;
+      }
+      for (const overlay of wireOverlays) {
+        overlay.geometry.dispose();
+      }
+      if (boxHelper) {
+        scene.remove(boxHelper);
+        boxHelper.geometry.dispose();
+      }
       if (loadedRoot) {
         scene.remove(loadedRoot);
         disposeObject3D(loadedRoot);
       }
+      normalMat.dispose();
+      clayMat.dispose();
+      uvMat.dispose();
+      uvTexture.dispose();
+      wireOverlayMat.dispose();
       gridHelper.geometry.dispose();
       axesHelper.geometry.dispose();
       envTarget.dispose();
@@ -535,12 +707,36 @@ export function GameModelViewer({
         container.removeChild(renderer.domElement);
       }
     };
-  }, [src, filename, extension, reloadNonce]);
+  }, [src, rawSource, isLocalFile, filename, extension, reloadNonce]);
 
   const cycleLighting = () => {
     const order: LightingPreset[] = ['studio', 'sunset', 'night', 'unlit'];
     setLighting((cur) => order[(order.indexOf(cur) + 1) % order.length]);
   };
+
+  const handleDownloadSnapshot = () => {
+    const dataUrl = sceneApiRef.current?.captureDataUrl();
+    if (!dataUrl) return;
+    const a = document.createElement('a');
+    a.href = dataUrl;
+    const stem = filename.replace(/\.[^.]+$/, '') || 'model';
+    a.download = `${stem}-snapshot.png`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+
+  const handleSendAngleToChat = async () => {
+    if (!onSendSnapshotToChat) return;
+    const dataUrl = sceneApiRef.current?.captureDataUrl();
+    if (!dataUrl) return;
+    const stem = filename.replace(/\.[^.]+$/, '') || 'model';
+    await onSendSnapshotToChat(dataUrl, `${stem}-angle.png`);
+    setSentSnap(true);
+    window.setTimeout(() => setSentSnap(false), 1600);
+  };
+
+  const hiddenMeshCount = meshNodes.filter((n) => !n.visible).length;
 
   return (
     <div
@@ -574,7 +770,7 @@ export function GameModelViewer({
           </div>
         )}
 
-        {/* Top-Left Telemetry Badge (Triangles / Dimensions) */}
+        {/* Top-Left Telemetry Badge */}
         {stats && !loading && !error && (
           <div
             data-testid="game-model-stats"
@@ -617,76 +813,123 @@ export function GameModelViewer({
         )}
       </div>
 
-      {/* Inspector Controls Bar */}
+      {/* Row 1: Shading Debug Modes + Viewport Helpers */}
       <div className="flex flex-wrap items-center justify-between gap-1.5 px-2.5 py-1.5 border-t border-white/[0.07] bg-[#0B0E16]">
         <div className="flex flex-wrap items-center gap-1">
-          <button
-            type="button"
-            onClick={() => setWireframe((w) => !w)}
-            aria-pressed={wireframe}
-            title="Toggle wireframe topology"
-            className={`h-6 px-2 rounded-md border font-mono text-[10px] inline-flex items-center gap-1 transition-colors cursor-pointer ${
-              wireframe
-                ? 'border-[rgba(var(--ui-accent-rgb),0.55)] bg-[rgba(var(--ui-accent-rgb),0.2)] text-white'
-                : 'border-white/10 bg-white/[0.03] text-zinc-400 hover:text-white'
-            }`}
-          >
-            <Triangle className="w-2.5 h-2.5" />
-            <span>Wire</span>
-          </button>
+          {(
+            [
+              { id: 'pbr', label: 'PBR' },
+              { id: 'wire-overlay', label: 'Wire+' },
+              { id: 'normals', label: 'Norm' },
+              { id: 'clay', label: 'Clay' },
+              { id: 'uv', label: 'UV' },
+            ] as const
+          ).map((mode) => (
+            <button
+              key={mode.id}
+              type="button"
+              onClick={() => setShadingMode(mode.id)}
+              aria-pressed={shadingMode === mode.id}
+              title={`Shading mode: ${mode.label}`}
+              className={`h-6 px-1.5 rounded-md border font-mono text-[10px] inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                shadingMode === mode.id
+                  ? 'border-[rgba(var(--ui-accent-rgb),0.55)] bg-[rgba(var(--ui-accent-rgb),0.22)] text-white'
+                  : 'border-white/10 bg-white/[0.03] text-zinc-400 hover:text-white'
+              }`}
+            >
+              {mode.id === 'wire-overlay' && <Triangle className="w-2.5 h-2.5" />}
+              <span>{mode.label}</span>
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1">
           <button
             type="button"
             onClick={() => setShowGrid((g) => !g)}
             aria-pressed={showGrid}
             title="Toggle 1m reference grid"
-            className={`h-6 px-2 rounded-md border font-mono text-[10px] inline-flex items-center gap-1 transition-colors cursor-pointer ${
+            className={`h-6 px-1.5 rounded-md border font-mono text-[10px] inline-flex items-center gap-1 transition-colors cursor-pointer ${
               showGrid
                 ? 'border-[rgba(var(--ui-accent-rgb),0.55)] bg-[rgba(var(--ui-accent-rgb),0.2)] text-white'
                 : 'border-white/10 bg-white/[0.03] text-zinc-400 hover:text-white'
             }`}
           >
             <Grid className="w-2.5 h-2.5" />
-            <span>Grid</span>
           </button>
           <button
             type="button"
             onClick={() => setShowAxes((a) => !a)}
             aria-pressed={showAxes}
             title="Toggle XYZ origin axes"
-            className={`h-6 px-2 rounded-md border font-mono text-[10px] inline-flex items-center gap-1 transition-colors cursor-pointer ${
+            className={`h-6 px-1.5 rounded-md border font-mono text-[10px] transition-colors cursor-pointer ${
               showAxes
                 ? 'border-[rgba(var(--ui-accent-rgb),0.55)] bg-[rgba(var(--ui-accent-rgb),0.2)] text-white'
                 : 'border-white/10 bg-white/[0.03] text-zinc-400 hover:text-white'
             }`}
           >
-            <span>XYZ</span>
+            XYZ
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowBBox((b) => !b)}
+            aria-pressed={showBBox}
+            title="Toggle bounding box helper"
+            className={`h-6 px-1.5 rounded-md border font-mono text-[10px] transition-colors cursor-pointer ${
+              showBBox
+                ? 'border-[rgba(var(--ui-accent-rgb),0.55)] bg-[rgba(var(--ui-accent-rgb),0.2)] text-white'
+                : 'border-white/10 bg-white/[0.03] text-zinc-400 hover:text-white'
+            }`}
+          >
+            BBox
           </button>
           <button
             type="button"
             onClick={() => setAutoRotate((r) => !r)}
             aria-pressed={autoRotate}
-            title="Toggle turntable auto-rotate"
-            className={`h-6 px-2 rounded-md border font-mono text-[10px] inline-flex items-center gap-1 transition-colors cursor-pointer ${
+            title="Toggle turntable spin"
+            className={`h-6 px-1.5 rounded-md border font-mono text-[10px] inline-flex items-center gap-1 transition-colors cursor-pointer ${
               autoRotate
                 ? 'border-[rgba(var(--ui-accent-rgb),0.55)] bg-[rgba(var(--ui-accent-rgb),0.2)] text-white'
                 : 'border-white/10 bg-white/[0.03] text-zinc-400 hover:text-white'
             }`}
           >
             <RotateCw className="w-2.5 h-2.5" />
-            <span>Spin</span>
           </button>
           <button
             type="button"
             onClick={cycleLighting}
             title={`Lighting preset: ${lighting} (click to cycle)`}
-            className="h-6 px-2 rounded-md border border-white/10 bg-white/[0.03] hover:bg-white/[0.08] font-mono text-[10px] text-zinc-300 hover:text-white inline-flex items-center gap-1 transition-colors cursor-pointer capitalize"
+            className="h-6 px-1.5 rounded-md border border-white/10 bg-white/[0.03] hover:bg-white/[0.08] font-mono text-[10px] text-zinc-300 hover:text-white inline-flex items-center gap-1 transition-colors cursor-pointer capitalize"
           >
             <Sun className="w-2.5 h-2.5 text-amber-300/80" />
             <span>{lighting}</span>
           </button>
         </div>
+      </div>
 
-        <div className="flex items-center gap-1">
+      {/* Row 2: Scene Graph Toggle + Camera Reset + Snapshot & Send Angle to Chat */}
+      <div className="flex flex-wrap items-center justify-between gap-1.5 px-2.5 py-1.5 border-t border-white/[0.06] bg-black/30">
+        <div className="flex items-center gap-1.5">
+          {meshNodes.length > 0 && (
+            <button
+              type="button"
+              data-testid="game-model-mesh-tree-toggle"
+              onClick={() => setMeshTreeOpen((o) => !o)}
+              aria-pressed={meshTreeOpen}
+              className={`h-6 px-2 rounded-md border font-mono text-[10px] inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                meshTreeOpen || hiddenMeshCount > 0
+                  ? 'border-[rgba(var(--ui-accent-rgb),0.55)] bg-[rgba(var(--ui-accent-rgb),0.18)] text-white'
+                  : 'border-white/10 bg-white/[0.03] text-zinc-300 hover:text-white'
+              }`}
+            >
+              <Layers className="w-2.5 h-2.5" />
+              <span>
+                Meshes ({meshNodes.length}
+                {hiddenMeshCount > 0 ? ` · ${hiddenMeshCount} hidden` : ''})
+              </span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => sceneApiRef.current?.setCameraPreset('hero')}
@@ -694,20 +937,92 @@ export function GameModelViewer({
             className="h-6 px-1.5 rounded-md border border-white/10 bg-white/[0.03] hover:bg-white/[0.08] font-mono text-[10px] text-zinc-400 hover:text-white inline-flex items-center gap-1 transition-colors cursor-pointer"
           >
             <RefreshCw className="w-2.5 h-2.5" />
+            <span>Fit</span>
           </button>
+        </div>
+
+        <div className="flex items-center gap-1">
           <button
             type="button"
-            onClick={() => sceneApiRef.current?.captureSnapshot()}
-            title="Save current 3D view as PNG"
+            onClick={handleDownloadSnapshot}
+            title="Download current 3D view as PNG"
             className="h-6 px-2 rounded-md border border-white/10 bg-white/[0.03] hover:bg-white/[0.08] font-mono text-[10px] text-zinc-300 hover:text-white inline-flex items-center gap-1 transition-colors cursor-pointer"
           >
             <Camera className="w-2.5 h-2.5" />
             <span>Snap</span>
           </button>
+          {onSendSnapshotToChat && (
+            <button
+              type="button"
+              data-testid="game-model-send-angle"
+              onClick={() => void handleSendAngleToChat()}
+              title="Attach current 3D angle to chat so Hermes can inspect or fix it"
+              className="h-6 px-2 rounded-md border border-emerald-400/35 bg-emerald-500/14 hover:bg-emerald-500/24 font-mono text-[10px] text-emerald-200 hover:text-white inline-flex items-center gap-1 transition-colors cursor-pointer"
+            >
+              {sentSnap ? (
+                <>
+                  <Check className="w-2.5 h-2.5" />
+                  <span>Attached</span>
+                </>
+              ) : (
+                <>
+                  <MessageSquarePlus className="w-2.5 h-2.5" />
+                  <span>Ask Hermes</span>
+                </>
+              )}
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Animation Clip Bar (shown automatically when GLB/GLTF contains animations) */}
+      {/* Collapsible Scene Graph / Mesh Hierarchy Panel */}
+      {meshTreeOpen && meshNodes.length > 0 && (
+        <div
+          data-testid="game-model-mesh-tree"
+          className="max-h-[150px] overflow-y-auto cyber-scroll border-t border-white/[0.07] bg-[#090C13] px-2.5 py-2 space-y-1"
+        >
+          <div className="flex items-center justify-between pb-1">
+            <span className="font-mono text-[9.5px] uppercase tracking-wider text-zinc-500">
+              Scene Graph Meshes
+            </span>
+            {hiddenMeshCount > 0 && (
+              <button
+                type="button"
+                onClick={() => sceneApiRef.current?.showAllMeshes()}
+                className="font-mono text-[10px] text-[var(--ui-accent-soft)] hover:text-white cursor-pointer"
+              >
+                Show all
+              </button>
+            )}
+          </div>
+          {meshNodes.map((node) => (
+            <button
+              key={node.uuid}
+              type="button"
+              onClick={() => sceneApiRef.current?.toggleMeshVisibility(node.uuid)}
+              className={`w-full flex items-center justify-between gap-2 px-2 py-1 rounded-md border text-left transition-colors cursor-pointer ${
+                node.visible
+                  ? 'border-white/[0.07] bg-white/[0.02] hover:bg-white/[0.06] text-zinc-200'
+                  : 'border-white/[0.04] bg-black/40 text-zinc-500'
+              }`}
+            >
+              <div className="flex items-center gap-1.5 min-w-0">
+                {node.visible ? (
+                  <Eye className="w-3 h-3 text-[var(--ui-accent-soft)] shrink-0" />
+                ) : (
+                  <EyeOff className="w-3 h-3 text-zinc-600 shrink-0" />
+                )}
+                <span className="font-mono text-[10.5px] truncate">{node.name}</span>
+              </div>
+              <span className="font-mono text-[9.5px] text-zinc-500 tabular-nums shrink-0">
+                {formatCompactCount(node.triangles)} tris
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Animation Clip Bar */}
       {clipNames.length > 0 && (
         <div
           data-testid="game-model-animations"
