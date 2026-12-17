@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  analyzeUvBounds,
   auditModelBudget,
   buildOptimizationPrompt,
   buildShaderFixPrompt,
@@ -236,4 +237,18 @@ test('semitonesToRate, clampSpriteRange, and buildShaderFixPrompt behave determi
   const prompt = buildShaderFixPrompt('ERROR: 0:12: undeclared identifier', 'void main() {}');
   assert.ok(prompt.includes('ERROR: 0:12: undeclared identifier'));
   assert.ok(prompt.includes('```glsl'));
+});
+
+test('analyzeUvBounds measures UV range and flags out-of-bounds UDIM/tiling coordinates', () => {
+  const clean = analyzeUvBounds([0, 0, 0.5, 0.5, 1, 1]);
+  assert.equal(clean.vertexCount, 3);
+  assert.equal(clean.outOfBoundsCount, 0);
+  assert.equal(clean.hasUdimOrTiling, false);
+
+  const udim = analyzeUvBounds([0, 0, 1.5, 0.5, -0.2, 1.2]);
+  assert.equal(udim.vertexCount, 3);
+  assert.equal(udim.outOfBoundsCount, 2);
+  assert.equal(udim.hasUdimOrTiling, true);
+  assert.equal(udim.minU, -0.2);
+  assert.equal(udim.maxU, 1.5);
 });

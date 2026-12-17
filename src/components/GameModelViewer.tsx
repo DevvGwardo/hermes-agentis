@@ -7,6 +7,7 @@ import { KTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
 import { PLYLoader } from 'three/examples/jsm/loaders/PLYLoader.js';
+import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
@@ -14,6 +15,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import {
   Box,
   Camera,
+  Download,
   Check,
   Eye,
   EyeOff,
@@ -37,8 +39,10 @@ import {
   Square,
 } from 'lucide-react';
 import {
+  analyzeUvBounds,
   auditModelBudget,
   buildOptimizationPrompt,
+  type UvBoundsSummary,
   clampExposure,
   computeContactSheetLayout,
   computeMeasure3D,
@@ -342,6 +346,10 @@ export function GameModelViewer({
   const [pickedMesh, setPickedMesh] = useState<PickedMeshInfo | null>(null);
   const [morphTargets, setMorphTargets] = useState<MorphTargetInfo[]>([]);
   const [morphsOpen, setMorphsOpen] = useState(false);
+  const [uvMapOpen, setUvMapOpen] = useState(false);
+  const [uvSummary, setUvSummary] = useState<UvBoundsSummary | null>(null);
+  const [exportingGlb, setExportingGlb] = useState(false);
+  const uvCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [recording, setRecording] = useState(false);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const onCameraChangeRef = useRef(onCameraChange);
@@ -407,6 +415,8 @@ export function GameModelViewer({
     resetMorphWeights: () => void;
     clearMeasurement: () => void;
     getCanvas: () => HTMLCanvasElement;
+    drawUvWireframe: (canvas: HTMLCanvasElement) => void;
+    exportGlb: () => Promise<Blob | null>;
     applyExternalCamera: (pos: [number, number, number], target: [number, number, number]) => void;
   } | null>(null);
 
@@ -425,6 +435,12 @@ export function GameModelViewer({
   }, [syncedCamera?.nonce]);
 
   useEffect(() => {
+    if (uvMapOpen && uvCanvasRef.current) {
+      sceneApiRef.current?.drawUvWireframe(uvCanvasRef.current);
+    }
+  }, [uvMapOpen, meshNodes, uvSummary]);
+
+  useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
 
@@ -441,6 +457,7 @@ export function GameModelViewer({
     setAnimTime(0);
     setAnimDuration(0);
     setMorphTargets([]);
+    setUvSummary(null);
     setPickedMesh(null);
     setMeasureResult(null);
     setMeasurePointCount(0);
@@ -1094,6 +1111,103 @@ export function GameModelViewer({
       resetMorphWeights,
       clearMeasurement,
       getCanvas: () => renderer.domElement,
+      drawUvWireframe: (canvas: HTMLCanvasElement) => {
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        const size = canvas.width;
+        const pad = 16;
+        const inner = size - pad * 2;
+        ctx.fillStyle = '#07090E';
+        ctx.fillRect(0, 0, size, size);
+
+        // 4x4 UV grid inside [0, 1]
+        ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+        ctx.lineWidth = 1;
+        for (let i = 0; i <= 4; i += 1) {
+          const p = pad + (inner * i) / 4;
+          ctx.beginPath();
+          ctx.moveTo(p, pad);
+          ctx.lineTo(p, pad + inner);
+          ctx.moveTo(pad, p);
+          ctx.lineTo(pad + inner, p);
+          ctx.stroke();
+        }
+        ctx.strokeStyle = 'rgba(56,189,248,0.45)';
+        ctx.strokeRect(pad + 0.5, pad + 0.5, inner - 1, inner - 1);
+
+        // Draw UV triangle edges across visible meshes (capped for 60fps safety)
+        ctx.strokeStyle = 'rgba(52, 211, 153, 0.55)';
+        ctx.lineWidth = 0.75;
+        ctx.beginPath();
+        let drawnTris = 0;
+        const MAX_TRIS = 24000;
+        for (const mesh of meshByUuid.values()) {
+          if (!mesh.visible) continue;
+          const uvAttr = mesh.geometry?.getAttribute('uv');
+          if (!uvAttr) continue;
+          const idx = mesh.geometry.index;
+          const triCount = idx ? Math.floor(idx.count / 3) : Math.floor(uvAttr.count / 3);
+          const stride = triCount > 8000 ? Math.ceil(triCount / 8000) : 1;
+          for (let t = 0; t < triCount && drawnTris < MAX_TRIS; t += stride) {
+            const i0 = idx ? idx.getX(t * 3) : t * 3;
+            const i1 = idx ? idx.getX(t * 3 + 1) : t * 3 + 1;
+            const i2 = idx ? idx.getX(t * 3 + 2) : t * 3 + 2;
+            const x0 = pad + uvAttr.getX(i0) * inner;
+            const y0 = pad + (1 - uvAttr.getY(i0)) * inner;
+            const x1 = pad + uvAttr.getX(i1) * inner;
+            const y1 = pad + (1 - uvAttr.getY(i1)) * inner;
+            const x2 = pad + uvAttr.getX(i2) * inner;
+            const y2 = pad + (1 - uvAttr.getY(i2)) * inner;
+            ctx.moveTo(x0, y0);
+            ctx.lineTo(x1, y1);
+            ctx.lineTo(x2, y2);
+            ctx.lineTo(x0, y0);
+            drawnTris += 1;
+          }
+        }
+        ctx.stroke();
+      },
+      exportGlb: () =>
+        new Promise<Blob | null>((resolve) => {
+          if (!loadedRoot) {
+            resolve(null);
+            return;
+          }
+          // Temporarily restore original PBR materials and hide wire overlays for a clean game-ready GLB
+          const prevMats = new Map<THREE.Mesh, THREE.Material | THREE.Material[]>();
+          for (const [mesh, origMat] of originalMaterials.entries()) {
+            prevMats.set(mesh, mesh.material);
+            mesh.material = origMat;
+          }
+          const prevWireVis = wireOverlays.map((w) => w.visible);
+          wireOverlays.forEach((w) => {
+            w.visible = false;
+          });
+
+          const exporter = new GLTFExporter();
+          exporter.parse(
+            loadedRoot,
+            (result) => {
+              for (const [mesh, m] of prevMats.entries()) mesh.material = m;
+              wireOverlays.forEach((w, i) => {
+                w.visible = prevWireVis[i];
+              });
+              if (result instanceof ArrayBuffer) {
+                resolve(new Blob([result], { type: 'model/gltf-binary' }));
+              } else {
+                resolve(new Blob([JSON.stringify(result)], { type: 'model/gltf+json' }));
+              }
+            },
+            () => {
+              for (const [mesh, m] of prevMats.entries()) mesh.material = m;
+              wireOverlays.forEach((w, i) => {
+                w.visible = prevWireVis[i];
+              });
+              resolve(null);
+            },
+            { binary: true, animations: clips, onlyVisible: true }
+          );
+        }),
       applyExternalCamera: (pos, target) => {
         applyingExternalCam = true;
         perspCamera.position.set(pos[0], pos[1], pos[2]);
@@ -1207,6 +1321,20 @@ export function GameModelViewer({
         })
       );
       setMorphTargets(collectedMorphs);
+
+      // Summarize UV bounds across meshes
+      const sampleUvs: number[] = [];
+      root.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (!mesh.isMesh) return;
+        const uvAttr = mesh.geometry?.getAttribute('uv');
+        if (!uvAttr) return;
+        const step = uvAttr.count > 10000 ? Math.ceil(uvAttr.count / 10000) : 1;
+        for (let i = 0; i < uvAttr.count; i += step) {
+          sampleUvs.push(uvAttr.getX(i), uvAttr.getY(i));
+        }
+      });
+      setUvSummary(sampleUvs.length > 0 ? analyzeUvBounds(sampleUvs) : null);
       frameRadius = Math.max(sphere.radius, 0.25);
       frameCenterY = Math.max(size.y * 0.5, 0.1);
 
@@ -1281,7 +1409,7 @@ export function GameModelViewer({
     // For local multi-file .gltf and .obj, use path-scoped /api/hermes/local-dir so
     // Three.js resolves sibling .bin, .mtl, and texture files automatically!
     const siblingBaseUrl =
-      isLocalFile && rawSource && (ext === '.gltf' || ext === '.obj')
+      isLocalFile && rawSource && (ext === '.gltf' || ext === '.obj' || ext === '.fbx')
         ? buildLocalDirAssetUrl(rawSource)
         : null;
     const effectiveSrc = siblingBaseUrl
@@ -1598,6 +1726,45 @@ export function GameModelViewer({
     }
   };
 
+  const handleExportGlb = async () => {
+    if (exportingGlb) return;
+    setExportingGlb(true);
+    try {
+      const blob = await sceneApiRef.current?.exportGlb();
+      if (!blob) return;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const stem = filename.replace(/\.[^.]+$/, '') || 'model';
+      a.download = `${stem}-export.glb`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+    } finally {
+      setExportingGlb(false);
+    }
+  };
+
+  const handleViewerKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const k = e.key.toLowerCase();
+    if (k === '1') sceneApiRef.current?.setCameraPreset('hero');
+    else if (k === '2') sceneApiRef.current?.setCameraPreset('front');
+    else if (k === '3') sceneApiRef.current?.setCameraPreset('back');
+    else if (k === '4') sceneApiRef.current?.setCameraPreset('side');
+    else if (k === '5') sceneApiRef.current?.setCameraPreset('top');
+    else if (k === 'r') sceneApiRef.current?.setCameraPreset('hero');
+    else if (k === 'w') setShadingMode((m) => (m === 'wire-overlay' ? 'pbr' : 'wire-overlay'));
+    else if (k === 'o') setOrthoMode((o) => !o);
+    else if (k === ' ' && clipNames.length > 0) {
+      e.preventDefault();
+      setPlayingAnim((p) => !p);
+    }
+  };
+
   const hiddenMeshCount = meshNodes.filter((n) => !n.visible).length;
   const audit = stats
     ? auditModelBudget({
@@ -1615,7 +1782,9 @@ export function GameModelViewer({
   return (
     <div
       data-testid="game-model-viewer"
-      className={`relative flex flex-col bg-[#07090E] select-none ${className}`}
+      tabIndex={0}
+      onKeyDown={handleViewerKeyDown}
+      className={`relative flex flex-col bg-[#07090E] select-none focus:outline-none ${className}`}
     >
       {/* 3D Canvas Viewport */}
       <div
@@ -2017,6 +2186,22 @@ export function GameModelViewer({
               <span>Shapes ({morphTargets.length})</span>
             </button>
           )}
+          {uvSummary && (
+            <button
+              type="button"
+              data-testid="game-model-uvmap-toggle"
+              onClick={() => setUvMapOpen((o) => !o)}
+              aria-pressed={uvMapOpen}
+              title="Inspect 2D UV wireframe layout & [0,1] bounds"
+              className={`h-6 px-2 rounded-md border font-mono text-[10px] inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                uvMapOpen
+                  ? 'border-emerald-400/55 bg-emerald-500/20 text-emerald-100'
+                  : 'border-white/10 bg-white/[0.03] text-zinc-300 hover:text-white'
+              }`}
+            >
+              <span>UV Map</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => sceneApiRef.current?.setCameraPreset('hero')}
@@ -2061,6 +2246,17 @@ export function GameModelViewer({
                 <span>Rec</span>
               </>
             )}
+          </button>
+          <button
+            type="button"
+            data-testid="game-model-export-glb"
+            onClick={() => void handleExportGlb()}
+            disabled={exportingGlb || loading}
+            title="Export visible meshes & materials as binary .glb"
+            className="h-6 px-2 rounded-md border border-white/10 bg-white/[0.03] hover:bg-white/[0.08] disabled:opacity-45 font-mono text-[10px] text-zinc-300 hover:text-white inline-flex items-center gap-1 transition-colors cursor-pointer"
+          >
+            <Download className="w-2.5 h-2.5" />
+            <span>{exportingGlb ? '…' : 'GLB'}</span>
           </button>
           <button
             type="button"
@@ -2191,6 +2387,53 @@ export function GameModelViewer({
               </span>
             </div>
           ))}
+        </div>
+      )}
+
+      {/* Collapsible 2D UV Layout Wireframe Drawer */}
+      {uvMapOpen && uvSummary && (
+        <div
+          data-testid="game-model-uvmap-drawer"
+          className="border-t border-white/[0.07] bg-[#090C13] px-2.5 py-2 flex flex-wrap items-start gap-3"
+        >
+          <canvas
+            ref={uvCanvasRef}
+            width={220}
+            height={220}
+            aria-label="2D UV wireframe layout"
+            className="w-[180px] h-[180px] rounded-md border border-white/12 bg-[#07090E] shrink-0"
+          />
+          <div className="flex-1 min-w-[160px] space-y-1.5 font-mono text-[10px]">
+            <div className="text-[9.5px] uppercase tracking-wider text-zinc-500">
+              2D UV Layout ([0, 1] Tile)
+            </div>
+            <div className="text-zinc-300 tabular-nums">
+              U: [{uvSummary.minU}, {uvSummary.maxU}] · V: [{uvSummary.minV}, {uvSummary.maxV}]
+            </div>
+            <div
+              className={
+                uvSummary.hasUdimOrTiling ? 'text-amber-300' : 'text-emerald-300'
+              }
+            >
+              {uvSummary.hasUdimOrTiling
+                ? `Tiling / UDIM detected (${uvSummary.outOfBoundsCount} sampled UVs outside 0–1)`
+                : 'All sampled UVs packed cleanly inside [0, 1]'}
+            </div>
+            {onSendSnapshotToChat && (
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!uvCanvasRef.current) return;
+                  const stem = filename.replace(/\.[^.]+$/, '') || 'model';
+                  await onSendSnapshotToChat(uvCanvasRef.current.toDataURL('image/png'), `${stem}-uv-map.png`);
+                }}
+                className="h-6 px-2 rounded-md border border-emerald-400/35 bg-emerald-500/14 hover:bg-emerald-500/24 text-emerald-200 hover:text-white inline-flex items-center gap-1 cursor-pointer transition-colors"
+              >
+                <MessageSquarePlus className="w-2.5 h-2.5" />
+                <span>Send UV to Hermes</span>
+              </button>
+            )}
+          </div>
         </div>
       )}
 

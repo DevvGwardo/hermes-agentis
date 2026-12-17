@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
+  Check,
+  MessageSquarePlus,
   Pause,
   Play,
   SkipBack,
@@ -14,6 +16,7 @@ interface SpriteSheetAnimatorProps {
   filename: string;
   pixelated?: boolean;
   checkerboardStyle?: React.CSSProperties;
+  onSendSnapshotToChat?: (dataUri: string, filename: string) => Promise<void> | void;
 }
 
 export function SpriteSheetAnimator({
@@ -21,6 +24,7 @@ export function SpriteSheetAnimator({
   filename,
   pixelated = true,
   checkerboardStyle,
+  onSendSnapshotToChat,
 }: SpriteSheetAnimatorProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
@@ -36,6 +40,7 @@ export function SpriteSheetAnimator({
   const [startFrame, setStartFrame] = useState(0);
   const [endFrame, setEndFrame] = useState(3);
   const [frameIndex, setFrameIndex] = useState(0);
+  const [sentFrame, setSentFrame] = useState(false);
   const dirRef = useRef<1 | -1>(1);
 
   const totalFrames = Math.max(1, cols * rows);
@@ -271,6 +276,25 @@ export function SpriteSheetAnimator({
             >
               Flip H
             </button>
+            {onSendSnapshotToChat && (
+              <button
+                type="button"
+                data-testid="sprite-send-frame"
+                onClick={async () => {
+                  const c = canvasRef.current;
+                  if (!c) return;
+                  const stem = filename.replace(/\.[^.]+$/, '') || 'sprite';
+                  await onSendSnapshotToChat(c.toDataURL('image/png'), `${stem}-f${frameIndex + 1}.png`);
+                  setSentFrame(true);
+                  window.setTimeout(() => setSentFrame(false), 1500);
+                }}
+                title="Attach current sprite frame to chat for Hermes"
+                className="h-6 px-1.5 rounded-md border border-emerald-400/35 bg-emerald-500/14 hover:bg-emerald-500/24 font-mono text-[10px] text-emerald-200 hover:text-white inline-flex items-center gap-1 cursor-pointer transition-colors"
+              >
+                {sentFrame ? <Check className="w-2.5 h-2.5" /> : <MessageSquarePlus className="w-2.5 h-2.5" />}
+                <span>{sentFrame ? 'Sent' : 'Frame'}</span>
+              </button>
+            )}
           </div>
 
           <div className="flex items-center gap-1">
