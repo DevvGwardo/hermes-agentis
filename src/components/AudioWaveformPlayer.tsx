@@ -8,11 +8,13 @@ import {
   RotateCcw,
   Volume2,
   VolumeX,
+  Download,
 } from 'lucide-react';
 import {
   computeWaveformPeaks,
   formatAudioTimestamp,
   semitonesToRate,
+  encodePcm16Wav,
   type WaveformSummary,
 } from '../utils/gameStageTools';
 
@@ -56,6 +58,8 @@ export function AudioWaveformPlayer({
   const [duration, setDuration] = useState(0);
   const [loopA, setLoopA] = useState<number | null>(null);
   const [loopB, setLoopB] = useState<number | null>(null);
+  const decodedBufferRef = useRef<AudioBuffer | null>(null);
+  const [hasDecodedAudio, setHasDecodedAudio] = useState(false);
   const [semitones, setSemitones] = useState(0);
 
   // Sync playbackRate & muted state to the underlying <audio> element
@@ -125,6 +129,8 @@ export function AudioWaveformPlayer({
           }
         }
 
+        decodedBufferRef.current = audioBuf;
+        setHasDecodedAudio(true);
         const summary = computeWaveformPeaks(mixed, 128);
         setWaveform(summary);
         setMeta({
@@ -270,6 +276,33 @@ export function AudioWaveformPlayer({
     },
     [duration]
   );
+
+
+  const handleExportWav = () => {
+    const buf = decodedBufferRef.current;
+    if (!buf) return;
+    const channels: Float32Array[] = [];
+    for (let c = 0; c < buf.numberOfChannels; c += 1) {
+      channels.push(buf.getChannelData(c));
+    }
+    const isTrimmed = loopA !== null && loopB !== null && loopB > loopA;
+    const wavBytes = encodePcm16Wav(
+      channels,
+      buf.sampleRate,
+      isTrimmed ? loopA : undefined,
+      isTrimmed ? loopB : undefined,
+    );
+    const blob = new Blob([wavBytes.buffer as ArrayBuffer], { type: 'audio/wav' });
+    const url = URL.createObjectURL(blob);
+    const stem = filename.replace(/\.[^.]+$/, '') || 'audio';
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = isTrimmed ? `${stem}-trim.wav` : `${stem}.wav`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+  };
 
   const togglePlay = () => {
     const el = audioRef.current;
@@ -509,6 +542,22 @@ export function AudioWaveformPlayer({
               className="h-5 px-1.5 rounded border border-white/10 bg-white/[0.03] font-mono text-[9.5px] text-zinc-400 hover:text-white cursor-pointer"
             >
               Clear
+            </button>
+          )}
+          {hasDecodedAudio && (
+            <button
+              type="button"
+              data-testid="audio-export-wav"
+              onClick={handleExportWav}
+              title={
+                loopA !== null && loopB !== null && loopB > loopA
+                  ? `Export A-B trimmed region (${formatAudioTimestamp(loopA)}–${formatAudioTimestamp(loopB)}) as PCM16 .wav`
+                  : 'Export decoded audio as PCM16 .wav'
+              }
+              className="h-5 px-1.5 rounded border border-emerald-400/40 bg-emerald-500/15 hover:bg-emerald-500/25 font-mono text-[9.5px] text-emerald-200 hover:text-white inline-flex items-center gap-1 cursor-pointer transition-colors"
+            >
+              <Download className="w-2.5 h-2.5" />
+              <span>{loopA !== null && loopB !== null && loopB > loopA ? 'Export A–B' : 'WAV'}</span>
             </button>
           )}
         </div>

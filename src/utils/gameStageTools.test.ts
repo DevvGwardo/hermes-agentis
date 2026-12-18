@@ -2,6 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   analyzeUvBounds,
+  encodePcm16Wav,
+  stepAnimTime,
   auditModelBudget,
   buildOptimizationPrompt,
   buildShaderFixPrompt,
@@ -251,4 +253,19 @@ test('analyzeUvBounds measures UV range and flags out-of-bounds UDIM/tiling coor
   assert.equal(udim.hasUdimOrTiling, true);
   assert.equal(udim.minU, -0.2);
   assert.equal(udim.maxU, 1.5);
+});
+
+test('encodePcm16Wav produces valid RIFF/WAVE PCM16 buffers with A-B trim and stepAnimTime clamps cleanly', () => {
+  const ch0 = new Float32Array([0, 0.5, 1.5, -1.5, -0.5, 0, 0.25, -0.25]);
+  const full = encodePcm16Wav([ch0], 8000);
+  assert.equal(full.length, 44 + 8 * 2);
+  assert.equal(String.fromCharCode(...full.slice(0, 4)), 'RIFF');
+  assert.equal(String.fromCharCode(...full.slice(8, 12)), 'WAVE');
+  // Trimmed half: 4 frames (0.00025s..0.00075s at 8000Hz -> frames 2..6)
+  const trimmed = encodePcm16Wav([ch0], 8000, 2 / 8000, 6 / 8000);
+  assert.equal(trimmed.length, 44 + 4 * 2);
+
+  assert.equal(stepAnimTime(0.5, 2.0, 1, 30), Number((0.5 + 1 / 30).toFixed(4)));
+  assert.equal(stepAnimTime(0.01, 2.0, -1, 30), 0);
+  assert.equal(stepAnimTime(1.99, 2.0, 1, 30), 2);
 });
