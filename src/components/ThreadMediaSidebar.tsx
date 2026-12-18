@@ -183,6 +183,8 @@ export function ThreadMediaSidebar({
   const [pixelated, setPixelated] = useState(false);
   const [checkerboard, setCheckerboard] = useState(false);
   const [tilePreview, setTilePreview] = useState(false);
+  const [offsetPreview, setOffsetPreview] = useState(false);
+  const offsetCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [textureChannel, setTextureChannel] = useState<TextureChannelMode>('rgb');
   const [eyedropperOn, setEyedropperOn] = useState(false);
   const [sampledPixel, setSampledPixel] = useState<SampledPixelInfo | null>(null);
@@ -250,6 +252,7 @@ export function ThreadMediaSidebar({
   useEffect(() => {
     if (videoRef.current) videoRef.current.playbackRate = mediaRate;
   }, [mediaRate, selectedKey, localPreviewItem]);
+
 
   // Resize handle drag listener
   useEffect(() => {
@@ -351,6 +354,50 @@ export function ThreadMediaSidebar({
     activeItem && activeItem.src
       ? withAssetCacheBust(activeItem.src, reloadNonce)
       : '';
+
+  // Render 50% X/Y toroidal offset texture wrap check (Photoshop/GIMP Filter -> Offset)
+  useEffect(() => {
+    if (!offsetPreview || !activeItem || activeItem.kind !== 'image') return;
+    let cancelled = false;
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      if (cancelled) return;
+      const canvas = offsetCanvasRef.current;
+      if (!canvas) return;
+      const w = img.naturalWidth || 256;
+      const h = img.naturalHeight || 256;
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      const hx = Math.floor(w / 2);
+      const hy = Math.floor(h / 2);
+      ctx.clearRect(0, 0, w, h);
+      // 4 toroidal quadrants putting original edges dead-center
+      ctx.drawImage(img, 0, 0, w - hx, h - hy, hx, hy, w - hx, h - hy);
+      ctx.drawImage(img, w - hx, 0, hx, h - hy, 0, hy, hx, h - hy);
+      ctx.drawImage(img, 0, h - hy, w - hx, hy, hx, 0, w - hx, hy);
+      ctx.drawImage(img, w - hx, h - hy, hx, hy, 0, 0, hx, hy);
+      // Subtle dashed seam crosshair at center
+      ctx.save();
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+      ctx.lineWidth = Math.max(1, Math.round(Math.min(w, h) / 256));
+      ctx.setLineDash([6, 6]);
+      ctx.beginPath();
+      ctx.moveTo(hx, 0);
+      ctx.lineTo(hx, h);
+      ctx.moveTo(0, hy);
+      ctx.lineTo(w, hy);
+      ctx.stroke();
+      ctx.restore();
+    };
+    img.src = activeSrc;
+    return () => {
+      cancelled = true;
+    };
+  }, [offsetPreview, activeItem, activeSrc]);
+
 
   const sameKindCandidates = useMemo(() => {
     if (!activeItem || (activeItem.kind !== 'image' && activeItem.kind !== '3d')) return [];
@@ -1334,7 +1381,13 @@ export function ThreadMediaSidebar({
                           </button>
                           <button
                             type="button"
-                            onClick={() => setTilePreview((t) => !t)}
+                            onClick={() => {
+                              setTilePreview((t) => {
+                                const next = !t;
+                                if (next) setOffsetPreview(false);
+                                return next;
+                              });
+                            }}
                             aria-pressed={tilePreview}
                             title="Toggle 2×2 seamless texture tiling check"
                             className={`h-6 px-1 rounded-md font-mono text-[9.5px] inline-flex items-center justify-center transition-colors cursor-pointer ${
@@ -1344,6 +1397,26 @@ export function ThreadMediaSidebar({
                             }`}
                           >
                             2×2
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="stage-texture-offset-toggle"
+                            onClick={() => {
+                              setOffsetPreview((o) => {
+                                const next = !o;
+                                if (next) setTilePreview(false);
+                                return next;
+                              });
+                            }}
+                            aria-pressed={offsetPreview}
+                            title="Shift texture by +50% X/Y to inspect wrap seams dead-center"
+                            className={`h-6 px-1.5 rounded-md font-mono text-[9.5px] inline-flex items-center justify-center transition-colors cursor-pointer ${
+                              offsetPreview
+                                ? 'bg-sky-500/25 text-sky-100 border border-sky-400/40'
+                                : 'text-zinc-400 hover:text-white hover:bg-white/[0.08]'
+                            }`}
+                          >
+                            Offset ½
                           </button>
                           <button
                             type="button"
@@ -1551,6 +1624,26 @@ export function ThreadMediaSidebar({
                           <span className="font-mono text-xs text-zinc-300">{activeItem.filename}</span>
                           <span className="font-mono text-[11px] text-zinc-500">
                             Preview unavailable on disk
+                          </span>
+                        </div>
+                      ) : offsetPreview ? (
+                        <div className="relative flex items-center justify-center w-full">
+                          <canvas
+                            ref={offsetCanvasRef}
+                            data-testid="stage-texture-offset-canvas"
+                            aria-label={`${activeItem.alt} 50% seam offset preview`}
+                            style={{
+                              ...(pixelated ? { imageRendering: 'pixelated' } : {}),
+                              ...(textureChannel !== 'rgb' ? { filter: `url(#hermes-ch-${textureChannel})` } : {}),
+                            }}
+                            className={
+                              zoomed
+                                ? 'max-w-none max-h-none block'
+                                : 'w-full max-h-[360px] object-contain block'
+                            }
+                          />
+                          <span className="absolute bottom-2 left-2 px-1.5 py-0.5 rounded bg-black/75 border border-sky-400/35 font-mono text-[9.5px] text-sky-200 pointer-events-none">
+                            Offset +50% X/Y · Center Seam Check
                           </span>
                         </div>
                       ) : tilePreview ? (

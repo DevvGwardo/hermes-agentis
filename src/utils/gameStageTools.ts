@@ -637,3 +637,84 @@ export function analyzeUvBounds(uvs: ArrayLike<number>): UvBoundsSummary {
     hasUdimOrTiling: outOfBoundsCount > 0,
   };
 }
+
+/**
+ * Encode one or more normalized float32 PCM channels [-1, 1] into a standard
+ * 16-bit signed little-endian RIFF/WAVE (.wav) byte buffer, optionally trimmed
+ * to [startSec, endSec].
+ */
+export function encodePcm16Wav(
+  channels: ReadonlyArray<Float32Array>,
+  sampleRate: number,
+  startSec?: number,
+  endSec?: number,
+): Uint8Array {
+  const numChannels = Math.max(1, channels.length);
+  const safeRate = Math.max(8000, Math.round(Number.isFinite(sampleRate) ? sampleRate : 44100));
+  const totalFrames = channels[0]?.length ?? 0;
+  const startFrame = Math.max(
+    0,
+    Math.min(totalFrames, startSec !== undefined && Number.isFinite(startSec) ? Math.floor(startSec * safeRate) : 0),
+  );
+  const endFrame = Math.max(
+    startFrame,
+    Math.min(
+      totalFrames,
+      endSec !== undefined && Number.isFinite(endSec) ? Math.ceil(endSec * safeRate) : totalFrames,
+    ),
+  );
+  const frameCount = Math.max(0, endFrame - startFrame);
+  const bytesPerSample = 2;
+  const blockAlign = numChannels * bytesPerSample;
+  const dataSize = frameCount * blockAlign;
+  const buffer = new ArrayBuffer(44 + dataSize);
+  const view = new DataView(buffer);
+
+  const writeAscii = (offset: number, text: string) => {
+    for (let i = 0; i < text.length; i += 1) {
+      view.setUint8(offset + i, text.charCodeAt(i));
+    }
+  };
+
+  writeAscii(0, 'RIFF');
+  view.setUint32(4, 36 + dataSize, true);
+  writeAscii(8, 'WAVE');
+  writeAscii(12, 'fmt ');
+  view.setUint32(16, 16, true); // PCM chunk size
+  view.setUint16(20, 1, true); // PCM format
+  view.setUint16(22, numChannels, true);
+  view.setUint32(24, safeRate, true);
+  view.setUint32(28, safeRate * blockAlign, true);
+  view.setUint16(32, blockAlign, true);
+  view.setUint16(34, 16, true); // bits per sample
+  writeAscii(36, 'data');
+  view.setUint32(40, dataSize, true);
+
+  let offset = 44;
+  for (let i = 0; i < frameCount; i += 1) {
+    const sampleIdx = startFrame + i;
+    for (let ch = 0; ch < numChannels; ch += 1) {
+      const chData = channels[ch];
+      const raw = chData && sampleIdx < chData.length ? chData[sampleIdx] : 0;
+      const clamped = Math.max(-1, Math.min(1, Number.isFinite(raw) ? raw : 0));
+      const int16 = clamped < 0 ? Math.round(clamped * 0x8000) : Math.round(clamped * 0x7fff);
+      view.setInt16(offset, int16, true);
+      offset += 2;
+    }
+  }
+  return new Uint8Array(buffer);
+}
+
+/** Step a 3D animation timeline by N frames (default 30fps) clamped to [0, duration]. */
+export function stepAnimTime(
+  currentSec: number,
+  durationSec: number,
+  deltaFrames: number,
+  fps = 30,
+): number {
+  if (!Number.isFinite(durationSec) || durationSec <= 0) return 0;
+  const cur = Number.isFinite(currentSec) ? currentSec : 0;
+  const safeFps = Math.max(1, fps);
+  const next = cur + deltaFrames / safeFps;
+  return Number(Math.max(0, Math.min(durationSec, next)).toFixed(4));
+}

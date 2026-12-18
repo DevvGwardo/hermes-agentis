@@ -8,6 +8,7 @@ import {
   RotateCcw,
   Sparkles,
   Wrench,
+  Download,
 } from 'lucide-react';
 import { buildShaderFixPrompt } from '../utils/gameStageTools';
 import {
@@ -234,6 +235,18 @@ export function ShaderPlayground({
     window.setTimeout(() => setCopied(false), 1500);
   };
 
+  const handleDownloadFrag = () => {
+    const blob = new Blob([code], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${presetId || 'shader'}.frag`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+  };
+
   const handleSendSnapshot = async () => {
     if (!onSendSnapshotToChat || !canvasRef.current) return;
     const dataUri = canvasRef.current.toDataURL('image/png');
@@ -294,6 +307,16 @@ export function ShaderPlayground({
             className="h-6 px-1.5 rounded-md border border-white/10 bg-white/[0.04] hover:bg-white/[0.1] font-mono text-[10px] text-zinc-300 hover:text-white inline-flex items-center gap-1 cursor-pointer"
           >
             {copied ? <Check className="w-3 h-3 text-emerald-300" /> : <Copy className="w-3 h-3" />}
+          </button>
+          <button
+            type="button"
+            data-testid="shader-download-frag"
+            onClick={handleDownloadFrag}
+            title="Download GLSL fragment shader (.frag)"
+            className="h-6 px-1.5 rounded-md border border-white/10 bg-white/[0.04] hover:bg-white/[0.1] font-mono text-[10px] text-zinc-300 hover:text-white inline-flex items-center gap-1 cursor-pointer"
+          >
+            <Download className="w-3 h-3" />
+            <span>.frag</span>
           </button>
           {onSendSnapshotToChat && (
             <button

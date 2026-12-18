@@ -40,6 +40,7 @@ import {
 } from 'lucide-react';
 import {
   analyzeUvBounds,
+  stepAnimTime,
   auditModelBudget,
   buildOptimizationPrompt,
   type UvBoundsSummary,
@@ -328,6 +329,7 @@ export function GameModelViewer({
   const [showGrid, setShowGrid] = useState(true);
   const [showAxes, setShowAxes] = useState(false);
   const [showBBox, setShowBBox] = useState(false);
+  const [showVertexNormals, setShowVertexNormals] = useState(false);
   const [showSkeleton, setShowSkeleton] = useState(false);
   const [showScaleRef, setShowScaleRef] = useState(false);
   const [boneCount, setBoneCount] = useState(0);
@@ -368,6 +370,7 @@ export function GameModelViewer({
     showGrid,
     showAxes,
     showBBox,
+    showVertexNormals,
     showSkeleton,
     showScaleRef,
     autoRotate,
@@ -387,6 +390,7 @@ export function GameModelViewer({
     showGrid,
     showAxes,
     showBBox,
+    showVertexNormals,
     showSkeleton,
     showScaleRef,
     autoRotate,
@@ -422,7 +426,7 @@ export function GameModelViewer({
 
   useEffect(() => {
     sceneApiRef.current?.applyVisualFlags();
-  }, [shadingMode, showGrid, showAxes, showBBox, showSkeleton, showScaleRef, autoRotate, lighting, orthoMode, exposure, sliceEnabled, sliceAxis, slicePercent, measureMode]);
+  }, [shadingMode, showGrid, showAxes, showBBox, showVertexNormals, showSkeleton, showScaleRef, autoRotate, lighting, orthoMode, exposure, sliceEnabled, sliceAxis, slicePercent, measureMode]);
 
   useEffect(() => {
     sceneApiRef.current?.selectClip(activeClipIdx);
@@ -631,6 +635,7 @@ export function GameModelViewer({
     scene.add(axesHelper);
 
     let boxHelper: THREE.BoxHelper | null = null;
+    let vertexNormalsHelper: THREE.LineSegments | null = null;
     let skeletonHelper: THREE.SkeletonHelper | null = null;
     const scaleRefGroup = createHumanScaleReference();
     scaleRefGroup.visible = stateRef.current.showScaleRef;
@@ -707,6 +712,7 @@ export function GameModelViewer({
       gridHelper.visible = s.showGrid;
       axesHelper.visible = s.showAxes;
       if (boxHelper) boxHelper.visible = s.showBBox;
+      if (vertexNormalsHelper) vertexNormalsHelper.visible = s.showVertexNormals;
       if (skeletonHelper) skeletonHelper.visible = s.showSkeleton;
       scaleRefGroup.visible = s.showScaleRef;
       controls.autoRotate = s.autoRotate;
@@ -1287,6 +1293,55 @@ export function GameModelViewer({
       boxHelper.visible = stateRef.current.showBBox;
       scene.add(boxHelper);
 
+      // Build sampled batched vertex-normals hedgehog overlay (<= 2500 vertices for 0-lag)
+      root.updateMatrixWorld(true);
+      const vnPositions: number[] = [];
+      const maxDim = Math.max(size.x, size.y, size.z, 0.1);
+      const normalLen = Math.max(maxDim * 0.035, 0.015);
+      let totalVerts = 0;
+      root.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          const geom = (obj as THREE.Mesh).geometry;
+          if (geom?.attributes?.position && geom?.attributes?.normal) {
+            totalVerts += geom.attributes.position.count;
+          }
+        }
+      });
+      const stride = Math.max(1, Math.ceil(totalVerts / 2500));
+      const vPos = new THREE.Vector3();
+      const vNorm = new THREE.Vector3();
+      const normalMat = new THREE.Matrix3();
+      root.traverse((obj) => {
+        if (!(obj as THREE.Mesh).isMesh) return;
+        const mesh = obj as THREE.Mesh;
+        const posAttr = mesh.geometry?.attributes?.position;
+        const normAttr = mesh.geometry?.attributes?.normal;
+        if (!posAttr || !normAttr) return;
+        normalMat.getNormalMatrix(mesh.matrixWorld);
+        for (let i = 0; i < posAttr.count; i += stride) {
+          vPos.fromBufferAttribute(posAttr, i).applyMatrix4(mesh.matrixWorld);
+          vNorm.fromBufferAttribute(normAttr, i).applyMatrix3(normalMat).normalize();
+          vnPositions.push(
+            vPos.x, vPos.y, vPos.z,
+            vPos.x + vNorm.x * normalLen,
+            vPos.y + vNorm.y * normalLen,
+            vPos.z + vNorm.z * normalLen,
+          );
+        }
+      });
+      if (vnPositions.length > 0) {
+        const vnGeo = new THREE.BufferGeometry();
+        vnGeo.setAttribute('position', new THREE.Float32BufferAttribute(vnPositions, 3));
+        const vnMat = new THREE.LineBasicMaterial({
+          color: 0x38bdf8,
+          transparent: true,
+          opacity: 0.78,
+        });
+        vertexNormalsHelper = new THREE.LineSegments(vnGeo, vnMat);
+        vertexNormalsHelper.visible = stateRef.current.showVertexNormals;
+        scene.add(vertexNormalsHelper);
+      }
+
       let bonesFound = 0;
       root.traverse((obj) => {
         if ((obj as THREE.Bone).isBone) bonesFound += 1;
@@ -1599,6 +1654,12 @@ export function GameModelViewer({
       }
       for (const overlay of wireOverlays) {
         overlay.geometry.dispose();
+      }
+      if (vertexNormalsHelper) {
+        scene.remove(vertexNormalsHelper);
+        vertexNormalsHelper.geometry.dispose();
+        (vertexNormalsHelper.material as THREE.Material).dispose();
+        vertexNormalsHelper = null;
       }
       if (boxHelper) {
         scene.remove(boxHelper);
@@ -2002,6 +2063,20 @@ export function GameModelViewer({
             }`}
           >
             BBox
+          </button>
+          <button
+            type="button"
+            data-testid="game-model-vnorms-toggle"
+            onClick={() => setShowVertexNormals((v) => !v)}
+            aria-pressed={showVertexNormals}
+            title="Toggle 3D vertex normals hedgehog overlay"
+            className={`h-6 px-1.5 rounded-md border font-mono text-[10px] transition-colors cursor-pointer ${
+              showVertexNormals
+                ? 'border-sky-400/55 bg-sky-500/20 text-sky-100'
+                : 'border-white/10 bg-white/[0.03] text-zinc-400 hover:text-white'
+            }`}
+          >
+            VNorms
           </button>
           <button
             type="button"
@@ -2662,6 +2737,30 @@ export function GameModelViewer({
                 <Play className="w-3 h-3" />
               )}
             </button>
+            <button
+              type="button"
+              data-testid="game-model-anim-prev-frame"
+              onClick={() => {
+                setPlayingAnim(false);
+                sceneApiRef.current?.seekAnim(stepAnimTime(animTime, animDuration, -1, 30));
+              }}
+              title="Step animation back 1 frame (-1/30s)"
+              className="h-6 px-1.5 rounded-md border border-white/12 bg-white/[0.04] hover:bg-white/[0.1] font-mono text-[9.5px] text-zinc-300 hover:text-white shrink-0 cursor-pointer"
+            >
+              -1f
+            </button>
+            <button
+              type="button"
+              data-testid="game-model-anim-next-frame"
+              onClick={() => {
+                setPlayingAnim(false);
+                sceneApiRef.current?.seekAnim(stepAnimTime(animTime, animDuration, 1, 30));
+              }}
+              title="Step animation forward 1 frame (+1/30s)"
+              className="h-6 px-1.5 rounded-md border border-white/12 bg-white/[0.04] hover:bg-white/[0.1] font-mono text-[9.5px] text-zinc-300 hover:text-white shrink-0 cursor-pointer"
+            >
+              +1f
+            </button>
             <select
               value={activeClipIdx}
               onChange={(e) => setActiveClipIdx(Number(e.target.value))}
@@ -2676,7 +2775,7 @@ export function GameModelViewer({
             </select>
           </div>
           <div className="flex items-center gap-1 shrink-0">
-            {[0.5, 1, 2].map((spd) => (
+            {[0.25, 0.5, 1, 2].map((spd) => (
               <button
                 key={spd}
                 type="button"
