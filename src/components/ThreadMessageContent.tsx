@@ -1,5 +1,19 @@
 import { Fragment, useMemo, useState, type ReactNode } from 'react';
-import { Check, Copy, Download, Maximize2, Minimize2, Play, RotateCcw, Square } from 'lucide-react';
+import {
+  ArrowUpRight,
+  Box,
+  Check,
+  Copy,
+  Download,
+  Film,
+  Maximize2,
+  Minimize2,
+  Music,
+  PanelRightOpen,
+  Play,
+  RotateCcw,
+  Square,
+} from 'lucide-react';
 import {
   buildPreviewHtmlDocument,
   detectPreviewableArtifact,
@@ -11,15 +25,20 @@ import {
   type InlineToken,
 } from '../utils/threadMarkdown';
 import { extractMessageImages, type ChatImageItem } from '../utils/threadImages';
+import { isGlslFragmentBlock } from '../utils/shaderPresets';
+import { extractMessageGameAssets, type ChatAssetItem } from '../utils/threadAssets';
 import { DecodedText } from './DecodedText';
 import { ThreadImageGallery } from './ThreadImageGallery';
 
 interface ThreadMessageContentProps {
   text: string;
+  entryId?: string;
   animateDecode?: boolean;
   isErrorDiagnostic?: boolean;
   highlightQuery?: string;
   onSelectImage?: (image: ChatImageItem) => void;
+  onSelectAsset?: (asset: ChatAssetItem) => void;
+  onOpenGlslInLab?: (code: string) => void;
 }
 
 export function renderHighlightedText(text: string, query: string): ReactNode {
@@ -108,14 +127,85 @@ function renderInlineTokens(tokens: InlineToken[], highlightQuery: string): Reac
   });
 }
 
+function InlineGameAssetStrip({
+  assets,
+  onSelectAsset,
+}: {
+  assets: ChatAssetItem[];
+  onSelectAsset?: (asset: ChatAssetItem) => void;
+}) {
+  if (assets.length === 0) return null;
+
+  return (
+    <div data-testid="thread-game-asset-strip" className="my-2 flex flex-wrap gap-2">
+      {assets.map((asset) => {
+        const badgeClass =
+          asset.kind === '3d'
+            ? 'border-cyan-400/35 bg-cyan-500/15 text-cyan-200'
+            : asset.kind === 'audio'
+            ? 'border-amber-400/35 bg-amber-500/15 text-amber-200'
+            : 'border-violet-400/35 bg-violet-500/15 text-violet-200';
+        const Icon = asset.kind === '3d' ? Box : asset.kind === 'audio' ? Music : Film;
+        const typeText =
+          asset.kind === '3d'
+            ? `3D ${asset.extension.replace('.', '').toUpperCase()}`
+            : asset.kind === 'audio'
+            ? `SFX ${asset.extension.replace('.', '').toUpperCase()}`
+            : `VIDEO ${asset.extension.replace('.', '').toUpperCase()}`;
+
+        return (
+          <button
+            key={asset.key}
+            type="button"
+            data-testid="thread-game-asset-card"
+            onClick={() => onSelectAsset?.(asset)}
+            className="group/asset flex items-center gap-2.5 rounded-xl border border-white/[0.11] bg-[#0C1018]/92 hover:border-[rgba(var(--ui-accent-rgb),0.55)] hover:bg-[#101624] px-3 py-2 text-left transition-colors cursor-pointer max-w-full"
+          >
+            <div
+              className={`w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 ${badgeClass}`}
+            >
+              <Icon className="w-4 h-4" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5">
+                <span className="font-mono text-xs font-medium text-white truncate max-w-[220px]">
+                  {asset.filename}
+                </span>
+                <span
+                  className={`px-1.5 py-0.5 rounded border font-mono text-[9px] shrink-0 ${badgeClass}`}
+                >
+                  {typeText}
+                </span>
+              </div>
+              <div className="font-mono text-[10px] text-zinc-400 truncate max-w-[260px]">
+                {asset.rawSource}
+              </div>
+            </div>
+            <div className="font-mono text-[10.5px] text-[var(--ui-accent-soft)] group-hover/asset:text-white inline-flex items-center gap-0.5 shrink-0 pl-1">
+              <span className="hidden sm:inline">Stage</span>
+              <ArrowUpRight className="w-3.5 h-3.5" />
+            </div>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 function CodeBlockCard({
   language,
   code,
   highlightQuery,
+  previewAssetKey,
+  onOpenInStage,
+  onOpenGlslInLab,
 }: {
   language: string;
   code: string;
   highlightQuery: string;
+  previewAssetKey?: string;
+  onOpenInStage?: (asset: ChatAssetItem) => void;
+  onOpenGlslInLab?: (code: string) => void;
 }) {
   const [copied, setCopied] = useState(false);
   const [playing, setPlaying] = useState(false);
@@ -123,6 +213,7 @@ function CodeBlockCard({
   const [reloadNonce, setReloadNonce] = useState(0);
 
   const playableInfo = useMemo(() => detectPreviewableArtifact(language, code), [language, code]);
+  const isGlslFrag = useMemo(() => isGlslFragmentBlock(language, code), [language, code]);
   const previewDoc = useMemo(
     () => (playing && playableInfo.playable ? buildPreviewHtmlDocument(language, code) : ''),
     [playing, playableInfo.playable, language, code]
@@ -150,6 +241,22 @@ function CodeBlockCard({
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
+  const handleDockToStage = () => {
+    if (!onOpenInStage || !playableInfo.playable) return;
+    onOpenInStage({
+      key: previewAssetKey || `preview:inline:${downloadName}`,
+      kind: 'preview',
+      src: '',
+      rawSource: `${playableInfo.label} · ${downloadName}`,
+      alt: `${playableInfo.label} (${downloadName})`,
+      filename: downloadName,
+      extension: '.html',
+      isLocalFile: false,
+      previewHtml: buildPreviewHtmlDocument(language, code),
+      previewLabel: playableInfo.label,
+    });
+  };
+
   return (
     <div
       data-testid="thread-code-block"
@@ -167,6 +274,18 @@ function CodeBlockCard({
           )}
         </div>
         <div className="flex items-center gap-2.5 shrink-0">
+          {isGlslFrag && onOpenGlslInLab && (
+            <button
+              type="button"
+              data-testid="code-block-run-glsl"
+              onClick={() => onOpenGlslInLab(code)}
+              title="Open this fragment shader in the right-side GLSL Lab"
+              className="font-mono text-[10.5px] text-cyan-300 hover:text-white inline-flex items-center gap-1 transition-colors cursor-pointer"
+            >
+              <Play className="w-3 h-3" />
+              <span>GLSL Lab</span>
+            </button>
+          )}
           {playableInfo.playable && (
             <>
               <button
@@ -191,6 +310,17 @@ function CodeBlockCard({
                   </>
                 )}
               </button>
+              {onOpenInStage && (
+                <button
+                  type="button"
+                  onClick={handleDockToStage}
+                  title="Open playable preview in right-side Game Dev Stage"
+                  className="ui-tactile inline-flex items-center gap-1 font-mono text-[10.5px] px-2 py-0.5 rounded-md border border-[rgba(var(--ui-accent-rgb),0.4)] bg-[rgba(var(--ui-accent-rgb),0.14)] text-zinc-100 hover:bg-[rgba(var(--ui-accent-rgb),0.24)] transition-colors cursor-pointer"
+                >
+                  <PanelRightOpen className="w-2.5 h-2.5" />
+                  <span>Stage</span>
+                </button>
+              )}
               {playing && (
                 <>
                   <button
@@ -268,13 +398,22 @@ function CodeBlockCard({
 
 export function ThreadMessageContent({
   text,
+  entryId,
   animateDecode = false,
   isErrorDiagnostic = false,
   highlightQuery = '',
   onSelectImage,
+  onSelectAsset,
+  onOpenGlslInLab,
 }: ThreadMessageContentProps) {
   const cleanQuery = highlightQuery.trim();
-  const useStructured = !isErrorDiagnostic && (hasRichMarkdownSyntax(text) || cleanQuery.length > 0);
+  const gameAssets = useMemo(
+    () => (isErrorDiagnostic ? [] : extractMessageGameAssets(text)),
+    [text, isErrorDiagnostic]
+  );
+  const useStructured =
+    !isErrorDiagnostic &&
+    (hasRichMarkdownSyntax(text) || cleanQuery.length > 0 || gameAssets.length > 0);
 
   if (!useStructured) {
     return (
@@ -300,6 +439,7 @@ export function ThreadMessageContent({
     }
   }
   const trailingImages = extractMessageImages(text, inlineImageKeys);
+  let playablePreviewIdx = 0;
 
   return (
     <div
@@ -322,12 +462,18 @@ export function ThreadMessageContent({
         }
 
         if (block.type === 'code') {
+          const isPlayable = detectPreviewableArtifact(block.language, block.code).playable;
+          const previewKey =
+            isPlayable && entryId ? `preview:${entryId}:${playablePreviewIdx++}` : undefined;
           return (
             <CodeBlockCard
               key={bIdx}
               language={block.language}
               code={block.code}
               highlightQuery={cleanQuery}
+              previewAssetKey={previewKey}
+              onOpenInStage={onSelectAsset}
+              onOpenGlslInLab={onOpenGlslInLab}
             />
           );
         }
@@ -392,7 +538,12 @@ export function ThreadMessageContent({
           </p>
         );
       })}
-      {trailingImages.length > 0 && <ThreadImageGallery images={trailingImages} onSelectImage={onSelectImage} />}
+      {gameAssets.length > 0 && (
+        <InlineGameAssetStrip assets={gameAssets} onSelectAsset={onSelectAsset} />
+      )}
+      {trailingImages.length > 0 && (
+        <ThreadImageGallery images={trailingImages} onSelectImage={onSelectImage} />
+      )}
     </div>
   );
 }

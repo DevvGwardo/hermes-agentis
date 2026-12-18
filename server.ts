@@ -1800,6 +1800,446 @@ async function createServer() {
     res.sendFile(resolvedPath);
   });
 
+  const LOCAL_ASSET_MIME: Record<string, string> = {
+    ...LOCAL_IMAGE_MIME,
+    ".glb": "model/gltf-binary",
+    ".gltf": "model/gltf+json",
+    ".obj": "text/plain; charset=utf-8",
+    ".stl": "model/stl",
+    ".fbx": "application/octet-stream",
+    ".ply": "application/octet-stream",
+    ".mtl": "text/plain; charset=utf-8",
+    ".bin": "application/octet-stream",
+    ".wav": "audio/wav",
+    ".mp3": "audio/mpeg",
+    ".ogg": "audio/ogg",
+    ".flac": "audio/flac",
+    ".m4a": "audio/mp4",
+    ".webm": "video/webm",
+    ".mp4": "video/mp4",
+    ".mov": "video/quicktime",
+  };
+  const MAX_LOCAL_ASSET_BYTES = 100 * 1024 * 1024;
+
+  const classifyLocalAssetKind = (ext: string): "3d" | "image" | "audio" | "video" | null => {
+    const lower = ext.toLowerCase();
+    if (lower === ".glb" || lower === ".gltf" || lower === ".obj" || lower === ".stl" || lower === ".fbx" || lower === ".ply") return "3d";
+    if (lower === ".wav" || lower === ".mp3" || lower === ".ogg" || lower === ".flac" || lower === ".m4a") return "audio";
+    if (lower === ".mp4" || lower === ".webm" || lower === ".mov") return "video";
+    if (LOCAL_IMAGE_MIME[lower]) return "image";
+    return null;
+  };
+
+  const resolveLocalFilesystemPath = (rawParam: string): string => {
+    let normalized = rawParam.replace(/^file:\/\//i, "");
+    if (/^\/[a-zA-Z]:[\\/]/.test(normalized)) {
+      normalized = normalized.slice(1);
+    }
+    if (normalized.startsWith("~/") || normalized === "~") {
+      normalized = path.join(os.homedir(), normalized.slice(2));
+    }
+    return normalized;
+  };
+
+  const DRACO_ALLOWED_FILES: Record<string, string> = {
+    "draco_decoder.js": "application/javascript; charset=utf-8",
+    "draco_decoder.wasm": "application/wasm",
+    "draco_wasm_wrapper.js": "application/javascript; charset=utf-8",
+  };
+
+  app.get("/api/hermes/draco/:file", (req, res) => {
+    const file = String(req.params.file || "");
+    const mime = DRACO_ALLOWED_FILES[file];
+    if (!mime) {
+      res.status(404).json({ error: "Unknown Draco decoder asset" });
+      return;
+    }
+    const decoderPath = path.resolve(
+      process.cwd(),
+      "node_modules",
+      "three",
+      "examples",
+      "jsm",
+      "libs",
+      "draco",
+      "gltf",
+      file
+    );
+    if (!fs.existsSync(decoderPath)) {
+      res.status(404).json({ error: "Draco decoder not found on disk" });
+      return;
+    }
+    res.setHeader("Content-Type", mime);
+    res.setHeader("Cache-Control", "public, max-age=86400");
+    res.sendFile(decoderPath);
+  });
+
+  const BASIS_ALLOWED_FILES: Record<string, string> = {
+    "basis_transcoder.js": "application/javascript; charset=utf-8",
+    "basis_transcoder.wasm": "application/wasm",
+  };
+
+  app.get("/api/hermes/basis/:file", (req, res) => {
+    const file = String(req.params.file || "");
+    const mime = BASIS_ALLOWED_FILES[file];
+    if (!mime) {
+      res.status(404).json({ error: "Unknown Basis transcoder asset" });
+      return;
+    }
+    const transcoderPath = path.resolve(
+      process.cwd(),
+      "node_modules",
+      "three",
+      "examples",
+      "jsm",
+      "libs",
+      "basis",
+      file
+    );
+    if (!fs.existsSync(transcoderPath)) {
+      res.status(404).json({ error: "Basis transcoder not found on disk" });
+      return;
+    }
+    res.setHeader("Content-Type", mime);
+    res.setHeader("Cache-Control", "public, max-age=86400");
+    res.sendFile(transcoderPath);
+  });
+
+  app.get("/api/hermes/local-asset", (req, res) => {
+    const rawParam = typeof req.query.path === "string" ? req.query.path.trim() : "";
+    if (!rawParam || rawParam.includes("\0")) {
+      res.status(400).json({ error: "Missing or invalid asset path" });
+      return;
+    }
+
+    const normalized = resolveLocalFilesystemPath(rawParam);
+    const ext = path.extname(normalized).toLowerCase();
+    const mime = LOCAL_ASSET_MIME[ext];
+    if (!mime) {
+      res.status(403).json({ error: "Unsupported file type; only game-dev asset previews are allowed" });
+      return;
+    }
+
+    const candidates = path.isAbsolute(normalized)
+      ? [path.resolve(normalized)]
+      : [
+          path.resolve(process.cwd(), normalized),
+          path.resolve(os.homedir(), ".hermes", normalized),
+        ];
+
+    let resolvedPath: string | null = null;
+    let resolvedStat: fs.Stats | null = null;
+    for (const candidate of candidates) {
+      try {
+        const st = fs.statSync(candidate);
+        if (st.isFile() && st.size <= MAX_LOCAL_ASSET_BYTES) {
+          resolvedPath = candidate;
+          resolvedStat = st;
+          break;
+        }
+      } catch {
+        // try next candidate
+      }
+    }
+
+    if (!resolvedPath || !resolvedStat) {
+      res.status(404).json({ error: "Asset file not found" });
+      return;
+    }
+
+    const etag = `W/"${resolvedStat.size}-${Math.trunc(resolvedStat.mtimeMs)}"`;
+    res.setHeader("ETag", etag);
+    res.setHeader("Cache-Control", "no-cache");
+    if (req.headers["if-none-match"] === etag) {
+      res.status(304).end();
+      return;
+    }
+
+    res.setHeader("Content-Type", mime);
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    if (ext === ".svg") {
+      res.setHeader("Content-Security-Policy", "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'");
+    }
+    res.sendFile(resolvedPath);
+  });
+
+  app.get("/api/hermes/local-dir/:encodedDir/*", (req, res) => {
+    const encodedDir = typeof req.params.encodedDir === "string" ? req.params.encodedDir : "";
+    const relRaw = typeof (req.params as Record<string, string>)[0] === "string" ? (req.params as Record<string, string>)[0] : "";
+    if (!encodedDir || !relRaw || relRaw.includes("\0")) {
+      res.status(400).json({ error: "Missing directory or file path" });
+      return;
+    }
+
+    let decodedDir = "";
+    try {
+      const b64 = encodedDir.replace(/-/g, "+").replace(/_/g, "/");
+      const pad = b64.length % 4 === 0 ? "" : "=".repeat(4 - (b64.length % 4));
+      decodedDir = Buffer.from(b64 + pad, "base64").toString("utf8");
+    } catch {
+      res.status(400).json({ error: "Invalid directory encoding" });
+      return;
+    }
+
+    const normalizedDir = resolveLocalFilesystemPath(decodedDir);
+    const baseCandidates = path.isAbsolute(normalizedDir)
+      ? [path.resolve(normalizedDir)]
+      : [
+          path.resolve(process.cwd(), normalizedDir),
+          path.resolve(os.homedir(), ".hermes", normalizedDir),
+        ];
+
+    const ext = path.extname(relRaw).toLowerCase();
+    const mime = LOCAL_ASSET_MIME[ext];
+    if (!mime) {
+      res.status(403).json({ error: "Unsupported sibling asset file type" });
+      return;
+    }
+
+    let resolvedPath: string | null = null;
+    let resolvedStat: fs.Stats | null = null;
+    for (const baseDir of baseCandidates) {
+      const candidate = path.resolve(baseDir, relRaw);
+      const baseWithSep = baseDir.endsWith(path.sep) ? baseDir : `${baseDir}${path.sep}`;
+      if (candidate !== baseDir && !candidate.startsWith(baseWithSep)) {
+        continue;
+      }
+      try {
+        const st = fs.statSync(candidate);
+        if (st.isFile() && st.size <= MAX_LOCAL_ASSET_BYTES) {
+          resolvedPath = candidate;
+          resolvedStat = st;
+          break;
+        }
+      } catch {
+        // try next candidate
+      }
+    }
+
+    if (!resolvedPath || !resolvedStat) {
+      res.status(404).json({ error: "Sibling asset file not found" });
+      return;
+    }
+
+    const etag = `W/"${resolvedStat.size}-${Math.trunc(resolvedStat.mtimeMs)}"`;
+    res.setHeader("ETag", etag);
+    res.setHeader("Cache-Control", "no-cache");
+    if (req.headers["if-none-match"] === etag) {
+      res.status(304).end();
+      return;
+    }
+
+    res.setHeader("Content-Type", mime);
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    if (ext === ".svg") {
+      res.setHeader("Content-Security-Policy", "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'");
+    }
+    res.sendFile(resolvedPath);
+  });
+
+  app.get("/api/hermes/watch-asset", (req, res) => {
+    const rawParam = typeof req.query.path === "string" ? req.query.path.trim() : "";
+    if (!rawParam || rawParam.includes("\0")) {
+      res.status(400).json({ error: "Missing or invalid asset path" });
+      return;
+    }
+
+    const normalized = resolveLocalFilesystemPath(rawParam);
+    const ext = path.extname(normalized).toLowerCase();
+    if (!LOCAL_ASSET_MIME[ext]) {
+      res.status(403).json({ error: "Unsupported file type for asset watch" });
+      return;
+    }
+
+    const candidates = path.isAbsolute(normalized)
+      ? [path.resolve(normalized)]
+      : [
+          path.resolve(process.cwd(), normalized),
+          path.resolve(os.homedir(), ".hermes", normalized),
+        ];
+
+    let targetPath: string | null = null;
+    let lastSig = "";
+    for (const candidate of candidates) {
+      try {
+        const st = fs.statSync(candidate);
+        if (st.isFile()) {
+          targetPath = candidate;
+          lastSig = `${st.size}-${Math.trunc(st.mtimeMs)}`;
+          break;
+        }
+      } catch {
+        // try next
+      }
+    }
+
+    if (!targetPath) {
+      res.status(404).json({ error: "Asset file not found" });
+      return;
+    }
+
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Connection", "keep-alive");
+    res.flushHeaders?.();
+    res.write(`event: ready\ndata: ${JSON.stringify({ path: targetPath })}\n\n`);
+
+    const parentDir = path.dirname(targetPath);
+    const baseLower = path.basename(targetPath).toLowerCase();
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    let watcher: fs.FSWatcher | null = null;
+
+    const checkAndEmit = () => {
+      if (!targetPath || res.writableEnded || res.destroyed) return;
+      try {
+        const st = fs.statSync(targetPath);
+        if (!st.isFile()) return;
+        const sig = `${st.size}-${Math.trunc(st.mtimeMs)}`;
+        if (sig !== lastSig) {
+          lastSig = sig;
+          res.write(
+            `event: changed\ndata: ${JSON.stringify({ mtimeMs: Math.trunc(st.mtimeMs), size: st.size })}\n\n`
+          );
+        }
+      } catch {
+        // file may be mid-write/rename; next event will catch it
+      }
+    };
+
+    try {
+      watcher = fs.watch(parentDir, (_eventType, filename) => {
+        if (filename && String(filename).toLowerCase() !== baseLower) return;
+        if (debounceTimer) clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(checkAndEmit, 220);
+      });
+      watcher.on("error", () => {
+        // ignore transient watcher errors
+      });
+    } catch {
+      // fallback: client can still reload manually
+    }
+
+    const heartbeat = setInterval(() => {
+      if (!res.writableEnded && !res.destroyed) {
+        res.write(": ping\n\n");
+      }
+    }, 25_000);
+
+    req.on("close", () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      clearInterval(heartbeat);
+      try {
+        watcher?.close();
+      } catch {
+        // ignore close errors
+      }
+    });
+  });
+
+  app.get("/api/hermes/asset-dir", (req, res) => {
+    const rawDir = typeof req.query.dir === "string" ? req.query.dir.trim() : "";
+    if (rawDir.includes("\0")) {
+      res.status(400).json({ error: "Invalid directory path" });
+      return;
+    }
+
+    const normalized = rawDir ? resolveLocalFilesystemPath(rawDir) : process.cwd();
+    const targetDir = path.isAbsolute(normalized)
+      ? path.resolve(normalized)
+      : path.resolve(process.cwd(), normalized);
+
+    let dirStat: fs.Stats;
+    try {
+      dirStat = fs.statSync(targetDir);
+      if (!dirStat.isDirectory()) {
+        res.status(400).json({ error: "Path is not a directory" });
+        return;
+      }
+    } catch {
+      res.status(404).json({ error: "Directory not found" });
+      return;
+    }
+
+    const SKIP_DIRS = new Set([
+      "node_modules",
+      ".git",
+      "dist",
+      "build",
+      "target",
+      ".next",
+      ".vite",
+      "__pycache__",
+    ]);
+    const MAX_FILES = 200;
+    const MAX_DEPTH = 2;
+    const files: Array<{
+      name: string;
+      path: string;
+      relativePath: string;
+      ext: string;
+      kind: "3d" | "image" | "audio" | "video";
+      sizeBytes: number;
+      mtimeMs: number;
+      previewUrl: string;
+    }> = [];
+
+    const walk = (dir: string, depth: number) => {
+      if (files.length >= MAX_FILES || depth > MAX_DEPTH) return;
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const ent of entries) {
+        if (files.length >= MAX_FILES) break;
+        if (ent.name.startsWith(".")) continue;
+        const full = path.join(dir, ent.name);
+        if (ent.isDirectory()) {
+          if (!SKIP_DIRS.has(ent.name)) {
+            walk(full, depth + 1);
+          }
+          continue;
+        }
+        if (!ent.isFile()) continue;
+        const ext = path.extname(ent.name).toLowerCase();
+        const kind = classifyLocalAssetKind(ext);
+        if (!kind) continue;
+        try {
+          const st = fs.statSync(full);
+          if (st.size > MAX_LOCAL_ASSET_BYTES) continue;
+          const endpoint = kind === "image" ? "/api/hermes/local-image" : "/api/hermes/local-asset";
+          files.push({
+            name: ent.name,
+            path: full,
+            relativePath: path.relative(targetDir, full).replace(/\\/g, "/"),
+            ext,
+            kind,
+            sizeBytes: st.size,
+            mtimeMs: Math.trunc(st.mtimeMs),
+            previewUrl: `${endpoint}?path=${encodeURIComponent(full)}`,
+          });
+        } catch {
+          // skip unreadable file
+        }
+      }
+    };
+
+    walk(targetDir, 0);
+    files.sort((a, b) => {
+      if (a.kind === "3d" && b.kind !== "3d") return -1;
+      if (a.kind !== "3d" && b.kind === "3d") return 1;
+      return b.mtimeMs - a.mtimeMs;
+    });
+
+    res.json({
+      ok: true,
+      dir: targetDir,
+      files,
+      truncated: files.length >= MAX_FILES,
+    });
+  });
+
   const UPLOAD_MIME_TO_EXT: Record<string, string> = {
     "image/png": ".png",
     "image/jpeg": ".jpg",
@@ -1808,10 +2248,23 @@ async function createServer() {
     "image/gif": ".gif",
     "image/avif": ".avif",
     "image/bmp": ".bmp",
+    "model/gltf-binary": ".glb",
+    "model/gltf+json": ".gltf",
+    "model/stl": ".stl",
+    "application/octet-stream": ".glb",
+    "audio/wav": ".wav",
+    "audio/x-wav": ".wav",
+    "audio/mpeg": ".mp3",
+    "audio/ogg": ".ogg",
+    "audio/flac": ".flac",
+    "audio/mp4": ".m4a",
+    "video/mp4": ".mp4",
+    "video/webm": ".webm",
+    "video/quicktime": ".mov",
   };
-  const MAX_UPLOAD_IMAGE_BYTES = 15 * 1024 * 1024;
+  const MAX_UPLOAD_ASSET_BYTES = 50 * 1024 * 1024;
 
-  app.post("/api/hermes/uploads", express.json({ limit: "22mb" }), (req, res) => {
+  app.post("/api/hermes/uploads", express.json({ limit: "70mb" }), (req, res) => {
     const body = (req.body || {}) as {
       filename?: string;
       mimeType?: string;
@@ -1819,37 +2272,41 @@ async function createServer() {
     };
     const rawData = typeof body.dataBase64 === "string" ? body.dataBase64.trim() : "";
     if (!rawData) {
-      res.status(400).json({ error: "Missing image payload" });
+      res.status(400).json({ error: "Missing asset payload" });
       return;
     }
 
     let mimeType = typeof body.mimeType === "string" ? body.mimeType.toLowerCase().trim() : "";
     let b64 = rawData;
-    const dataUriMatch = /^data:(image\/[a-z0-9+.-]+);base64,(.+)$/i.exec(rawData);
+    const dataUriMatch = /^data:([a-z0-9+./-]+);base64,(.+)$/i.exec(rawData);
     if (dataUriMatch) {
       mimeType = dataUriMatch[1].toLowerCase();
       b64 = dataUriMatch[2];
     }
 
-    const extFromMime = UPLOAD_MIME_TO_EXT[mimeType];
     const rawName = typeof body.filename === "string" ? path.basename(body.filename) : "";
     const extFromName = path.extname(rawName).toLowerCase();
-    const ext = extFromMime || (LOCAL_IMAGE_MIME[extFromName] && extFromName !== ".svg" ? extFromName : "");
+    const extFromMime = UPLOAD_MIME_TO_EXT[mimeType];
+    const allowedFromName =
+      extFromName && LOCAL_ASSET_MIME[extFromName] && extFromName !== ".svg" && extFromName !== ".bin"
+        ? extFromName
+        : "";
+    const ext = allowedFromName || extFromMime || "";
     if (!ext) {
-      res.status(415).json({ error: "Unsupported image format" });
+      res.status(415).json({ error: "Unsupported asset format" });
       return;
     }
 
     const buffer = Buffer.from(b64, "base64");
-    if (buffer.length === 0 || buffer.length > MAX_UPLOAD_IMAGE_BYTES) {
-      res.status(413).json({ error: "Image must be between 1 byte and 15 MB" });
+    if (buffer.length === 0 || buffer.length > MAX_UPLOAD_ASSET_BYTES) {
+      res.status(413).json({ error: "Asset must be between 1 byte and 50 MB" });
       return;
     }
 
-    const stem = (rawName ? rawName.slice(0, rawName.length - extFromName.length) : "image")
+    const stem = (rawName ? rawName.slice(0, rawName.length - extFromName.length) : "asset")
       .replace(/[^a-zA-Z0-9._-]+/g, "-")
       .replace(/^-+|-+$/g, "")
-      .slice(0, 48) || "image";
+      .slice(0, 48) || "asset";
     const stamp = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const finalName = `${stem}-${stamp}${ext}`;
     const uploadsDir = path.join(os.homedir(), ".hermes", "uploads");
@@ -1858,14 +2315,17 @@ async function createServer() {
       fs.mkdirSync(uploadsDir, { recursive: true });
       const savedPath = path.join(uploadsDir, finalName);
       fs.writeFileSync(savedPath, buffer);
+      const kind = classifyLocalAssetKind(ext) || "image";
+      const endpoint = kind === "image" ? "/api/hermes/local-image" : "/api/hermes/local-asset";
       res.status(201).json({
         ok: true,
         path: savedPath,
         filename: rawName || finalName,
-        previewUrl: `/api/hermes/local-image?path=${encodeURIComponent(savedPath)}`,
+        kind,
+        previewUrl: `${endpoint}?path=${encodeURIComponent(savedPath)}`,
       });
     } catch (err) {
-      res.status(500).json({ error: (err as Error)?.message || "Failed to save image" });
+      res.status(500).json({ error: (err as Error)?.message || "Failed to save asset" });
     }
   });
 
