@@ -12,6 +12,11 @@ import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import {
   Box,
   Camera,
@@ -37,6 +42,7 @@ import {
   Triangle,
   Video,
   ShieldCheck,
+  Sparkles,
   Square,
 } from 'lucide-react';
 import {
@@ -111,6 +117,7 @@ export interface ModelStats {
   width: number;
   height: number;
   depth: number;
+  qaReport?: GlbQaReport | null;
 }
 
 export interface MeshNodeInfo {
@@ -340,6 +347,7 @@ export function GameModelViewer({
   const [showScaleRef, setShowScaleRef] = useState(false);
   const [showColliders, setShowColliders] = useState(false);
   const [enforceFrontSide, setEnforceFrontSide] = useState(false);
+  const [bloomEnabled, setBloomEnabled] = useState(false);
   const [qaReport, setQaReport] = useState<GlbQaReport | null>(null);
   const [sentVisualQa, setSentVisualQa] = useState(false);
   const [boneCount, setBoneCount] = useState(0);
@@ -385,6 +393,7 @@ export function GameModelViewer({
     showScaleRef,
     showColliders,
     enforceFrontSide,
+    bloomEnabled,
     autoRotate,
     lighting,
     orthoMode,
@@ -407,6 +416,7 @@ export function GameModelViewer({
     showScaleRef,
     showColliders,
     enforceFrontSide,
+    bloomEnabled,
     autoRotate,
     lighting,
     orthoMode,
@@ -440,7 +450,7 @@ export function GameModelViewer({
 
   useEffect(() => {
     sceneApiRef.current?.applyVisualFlags();
-  }, [shadingMode, showGrid, showAxes, showBBox, showVertexNormals, showSkeleton, showScaleRef, showColliders, enforceFrontSide, autoRotate, lighting, orthoMode, exposure, sliceEnabled, sliceAxis, slicePercent, measureMode]);
+  }, [shadingMode, showGrid, showAxes, showBBox, showVertexNormals, showSkeleton, showScaleRef, showColliders, enforceFrontSide, bloomEnabled, autoRotate, lighting, orthoMode, exposure, sliceEnabled, sliceAxis, slicePercent, measureMode]);
 
   useEffect(() => {
     sceneApiRef.current?.selectClip(activeClipIdx);
@@ -515,6 +525,90 @@ export function GameModelViewer({
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.localClippingEnabled = true;
+
+    // Lazy HalfFloatType (samples: 0) Bloom pipeline with HDR clamp <= 4.5 (prevents ANGLE fireflies)
+    const hdrClampShader = {
+      uniforms: { tDiffuse: { value: null }, uClamp: { value: 4.5 } },
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform sampler2D tDiffuse;
+        uniform float uClamp;
+        varying vec2 vUv;
+        void main() {
+          vec4 c = texture2D(tDiffuse, vUv);
+          gl_FragColor = vec4(min(max(c.rgb, vec3(0.0)), vec3(uClamp)), c.a);
+        }
+      `,
+    };
+    let composer: EffectComposer | null = null;
+    let composerTarget: THREE.WebGLRenderTarget | null = null;
+    let renderPass: RenderPass | null = null;
+    let hdrClampPass: ShaderPass | null = null;
+    let bloomPass: UnrealBloomPass | null = null;
+    let outputPass: OutputPass | null = null;
+
+    const disposeComposer = () => {
+      if (bloomPass) {
+        bloomPass.dispose();
+        bloomPass = null;
+      }
+      if (hdrClampPass) {
+        hdrClampPass.material.dispose();
+        hdrClampPass = null;
+      }
+      if (outputPass) {
+        outputPass.dispose();
+        outputPass = null;
+      }
+      if (renderPass) {
+        renderPass = null;
+      }
+      if (composer) {
+        composer.dispose();
+        composer = null;
+      }
+      if (composerTarget) {
+        composerTarget.dispose();
+        composerTarget = null;
+      }
+    };
+
+    const ensureComposer = () => {
+      if (composer) return composer;
+      const w = Math.max(container.clientWidth, 1);
+      const h = Math.max(container.clientHeight, 1);
+      composerTarget = new THREE.WebGLRenderTarget(w, h, {
+        type: THREE.HalfFloatType,
+        samples: 0,
+      });
+      composer = new EffectComposer(renderer, composerTarget);
+      renderPass = new RenderPass(scene, activeCamera);
+      hdrClampPass = new ShaderPass(hdrClampShader);
+      bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.35, 0.45, 0.92);
+      outputPass = new OutputPass();
+      composer.addPass(renderPass);
+      composer.addPass(hdrClampPass);
+      composer.addPass(bloomPass);
+      composer.addPass(outputPass);
+      return composer;
+    };
+
+    const renderFrame = () => {
+      if (stateRef.current.bloomEnabled) {
+        const comp = ensureComposer();
+        if (renderPass) renderPass.camera = activeCamera;
+        comp.render();
+      } else {
+        if (composer) disposeComposer();
+        renderer.render(scene, activeCamera);
+      }
+    };
 
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
@@ -914,7 +1008,7 @@ export function GameModelViewer({
     };
 
     const captureDataUrl = () => {
-      renderer.render(scene, activeCamera);
+      renderFrame();
       return renderer.domElement.toDataURL('image/png');
     };
 
@@ -979,7 +1073,7 @@ export function GameModelViewer({
         const cell = layout.cells[idx];
         if (!cell) return;
         fitCamera(view.preset);
-        renderer.render(scene, activeCamera);
+        renderFrame();
 
         ctx.save();
         ctx.beginPath();
@@ -1027,7 +1121,7 @@ export function GameModelViewer({
       controls.autoRotate = savedAutoRotate;
       controls.enableDamping = savedDamping;
       controls.update();
-      renderer.render(scene, activeCamera);
+      renderFrame();
 
       return sheet.toDataURL('image/png');
     };
@@ -1487,6 +1581,7 @@ export function GameModelViewer({
         width: size.x,
         height: size.y,
         depth: size.z,
+        qaReport: qa,
       };
       const collectedMaterials = Array.from(matSet).map((m, idx) =>
         inspectMaterialNode(m, idx + 1)
@@ -1677,6 +1772,10 @@ export function GameModelViewer({
       perspCamera.updateProjectionMatrix();
       syncOrthoFrustum(perspCamera.aspect);
       renderer.setSize(rect.width, rect.height, false);
+      if (composer) {
+        composer.setSize(rect.width, rect.height);
+        bloomPass?.resolution.set(rect.width, rect.height);
+      }
     });
     resizeObserver.observe(container);
 
@@ -1699,7 +1798,7 @@ export function GameModelViewer({
         }
       }
       controls.update();
-      renderer.render(scene, activeCamera);
+      renderFrame();
     };
     animate();
 
@@ -1770,6 +1869,7 @@ export function GameModelViewer({
       wireOverlayMat.dispose();
       gridHelper.geometry.dispose();
       axesHelper.geometry.dispose();
+      disposeComposer();
       envTarget.dispose();
       pmrem.dispose();
       renderer.dispose();
@@ -2228,6 +2328,21 @@ export function GameModelViewer({
             }`}
           >
             VNorms
+          </button>
+          <button
+            type="button"
+            data-testid="game-model-bloom-toggle"
+            onClick={() => setBloomEnabled((b) => !b)}
+            aria-pressed={bloomEnabled}
+            title="Toggle HalfFloatType (samples: 0, HDR clamp <= 4.5) selective bloom"
+            className={`h-6 px-1.5 rounded-md border font-mono text-[10px] inline-flex items-center gap-1 transition-colors cursor-pointer ${
+              bloomEnabled
+                ? 'border-amber-300/60 bg-amber-500/22 text-amber-100'
+                : 'border-white/10 bg-white/[0.03] text-zinc-400 hover:text-white'
+            }`}
+          >
+            <Sparkles className="w-2.5 h-2.5" />
+            <span>Bloom</span>
           </button>
           <button
             type="button"
