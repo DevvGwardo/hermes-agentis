@@ -337,6 +337,9 @@ pub fn render_cli(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppState>
                     text(line.clone())
                         .key(format!("{}-line-{j}", block.id))
                         .selectable(true)
+                        // Long status/config lines wrap inside the block on
+                        // narrower windows instead of clipping at the card edge.
+                        .wrap_anywhere()
                         .font(cli_mono(12.5, 400.0, 18.0))
                         .color(if is_command {
                             line_color(line, theme)

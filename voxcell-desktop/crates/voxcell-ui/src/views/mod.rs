@@ -26,6 +26,10 @@ use voxcell_core::{ActiveView, SidebarPosition};
 /// `Titlebar::new` declaration so the OS caption buttons line up with the row.
 pub const TITLEBAR_HEIGHT: f32 = 46.0;
 
+/// Window width (points) below which the shell switches to its compact layout:
+/// the sidebar becomes an overlay drawer and the top bar drops secondary labels.
+pub const COMPACT_WIN_W: f32 = 1000.0;
+
 /// Titlebar tab order — matches `AppState::nav_tab_rects` indices and the
 /// Ctrl/Cmd+1..5 shortcuts.
 pub const NAV_TABS: [(ActiveView, &str); 5] = [
@@ -168,6 +172,20 @@ pub fn render_main_window(state: &AppState, cx: &mut Cx<AppState>) -> El {
     }
     let k = &theme.kit;
 
+    // Compact windows (< COMPACT_WIN_W): the sidebar becomes an overlay drawer
+    // (closed by default so the active view gets the full width) and the top bar
+    // drops the wordmark + gateway label so every control stays on screen.
+    let root_size = cx.layout_size("voxcell-root");
+    let win_w = root_size.map(|s| s[0]).unwrap_or(1280.0);
+    let win_h = root_size.map(|s| s[1]).unwrap_or(800.0);
+    let compact = win_w < COMPACT_WIN_W;
+    let sidebar_w = state.ui_config.sidebar_width.clamp(240.0, 380.0);
+    let sidebar_open_now = if compact {
+        state.compact_sidebar_open
+    } else {
+        !state.ui_config.sidebar_collapsed
+    };
+
     // 1. Custom titlebar: workspace wordmark, sidebar toggle, nav tabs,
     //    gateway telemetry readout and window controls.
     let mut top_bar = row()
@@ -180,41 +198,41 @@ pub fn render_main_window(state: &AppState, cx: &mut Cx<AppState>) -> El {
         .items_center()
         .fill(theme.glass_fill)
         .border(1.0, theme.border_subtle)
-        .child(
-            row()
-                .gap(12.0)
-                .items_center()
-                .child(
+        .child({
+            let mut left = row().gap(12.0).items_center();
+            if !compact {
+                left = left.child(
                     text(state.ui_config.workspace_title.clone())
                         .key("workspace-title")
                         .font(TextStyle { size: 13.0 * theme.font_scale, weight: 700.0, ..theme.heading })
                         .color(theme.text),
-                )
-                .child(
-                    Button::new(if state.ui_config.sidebar_collapsed {
-                        "Show Sidebar"
-                    } else {
-                        "Hide Sidebar"
-                    })
+                );
+            }
+            left.child(
+                Button::new(if sidebar_open_now { "Hide Sidebar" } else { "Show Sidebar" })
                     .variant(ButtonVariant::Ghost)
                     .control_size(ControlSize::Mini)
-                    .on_press(|s: &mut AppState| {
-                        s.ui_config.sidebar_collapsed = !s.ui_config.sidebar_collapsed;
+                    .on_press(move |s: &mut AppState| {
+                        if compact {
+                            s.compact_sidebar_open = !s.compact_sidebar_open;
+                        } else {
+                            s.ui_config.sidebar_collapsed = !s.ui_config.sidebar_collapsed;
+                        }
                     })
                     .build(k),
-                )
-                .child(if state.ui_config.show_top_nav {
-                    render_nav_tabs(state, &theme)
-                } else {
-                    el().key("top-nav-tabs-hidden")
-                }),
-        )
+            )
+            .child(if state.ui_config.show_top_nav {
+                render_nav_tabs(state, &theme)
+            } else {
+                el().key("top-nav-tabs-hidden")
+            })
+        })
         .child(
             row()
                 .gap(8.0)
                 .items_center()
-                .child(
-                    row().key("gateway-status").gap(6.0).items_center()
+                .child({
+                    let mut status = row().key("gateway-status").gap(6.0).items_center()
                         .child(
                             el().key("gateway-status-dot")
                                 .w(6.0)
@@ -225,8 +243,9 @@ pub fn render_main_window(state: &AppState, cx: &mut Cx<AppState>) -> El {
                                 } else {
                                     theme.semantic_error.alpha(0.7)
                                 }),
-                        )
-                        .child(
+                        );
+                    if !compact {
+                        status = status.child(
                             text(if state.gateway.online {
                                 format!("{} · {}ms", state.gateway.model, state.gateway.latency_ms.unwrap_or(0))
                             } else {
@@ -238,8 +257,10 @@ pub fn render_main_window(state: &AppState, cx: &mut Cx<AppState>) -> El {
                             } else {
                                 theme.text_faint
                             }),
-                        ),
-                )
+                        );
+                    }
+                    status
+                })
                 .child(
                     Button::new(if state.voice.muted { "TTS Muted" } else { "TTS On" })
                         .variant(ButtonVariant::Neutral)
@@ -305,7 +326,8 @@ pub fn render_main_window(state: &AppState, cx: &mut Cx<AppState>) -> El {
     // 3. Responsive Workspace Body (Sidebar Left or Right)
     let mut workspace = row().key("workspace-body").grow(1.0).min_h(0.0).w_full();
     let sidebar_shown = !state.ui_config.sidebar_collapsed && state.ui_config.sidebar_visible;
-    if sidebar_shown {
+    let inline_sidebar = sidebar_shown && !compact;
+    if inline_sidebar {
         let sb = sidebar::render_sidebar(state, &theme, cx);
         match state.ui_config.sidebar_position {
             SidebarPosition::Left => {
@@ -317,6 +339,25 @@ pub fn render_main_window(state: &AppState, cx: &mut Cx<AppState>) -> El {
         }
     } else {
         workspace = workspace.child(main_pane_wrap);
+    }
+    // Compact windows: the sidebar floats over the active view instead of
+    // squeezing it, toggled from the top-bar button.
+    if compact && state.ui_config.sidebar_visible && state.compact_sidebar_open {
+        let sb = sidebar::render_sidebar(state, &theme, cx);
+        let sb_x = match state.ui_config.sidebar_position {
+            SidebarPosition::Left => 0.0,
+            SidebarPosition::Right => (win_w - sidebar_w).max(0.0),
+        };
+        workspace = workspace.child(
+            el().key("compact-sidebar-drawer")
+                .absolute(sb_x, 0.0)
+                .w(sidebar_w)
+                .h_full()
+                // Opaque base under the sidebar's translucent fill so the view
+                // behind the overlay does not bleed through.
+                .fill(theme.surface)
+                .child(sb),
+        );
     }
 
     // 4. Overlay Layer (Settings Dialog, Add Dot Dialog, or Embedded Phone HUD Preview in phone scene)
@@ -333,7 +374,10 @@ pub fn render_main_window(state: &AppState, cx: &mut Cx<AppState>) -> El {
     {
         let phone_card = el()
             .key("phone-floating-dock")
-            .absolute(920.0, 320.0)
+            .absolute(
+                if compact { (win_w - 320.0 - 12.0).max(8.0) } else { 920.0 },
+                if compact { (win_h - 420.0 - 12.0).max(52.0) } else { 320.0 },
+            )
             .w(320.0)
             .h(420.0)
             .radius(theme.radius_card)

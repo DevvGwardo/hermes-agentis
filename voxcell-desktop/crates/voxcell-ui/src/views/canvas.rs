@@ -143,9 +143,13 @@ pub fn emit_canvas_dot_instances(
 // View
 // ---------------------------------------------------------------------------
 
-pub fn render_canvas(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppState>) -> El {
+pub fn render_canvas(state: &AppState, theme: &VoxcellTheme, cx: &mut Cx<AppState>) -> El {
     let k = &theme.kit;
-    let zoom = state.canvas_viewport.zoom;
+    // Effective zoom includes the fit-to-field scale (1.0 on roomy windows), so
+    // node boxes, padding and labels shrink with the field on compact windows.
+    let zoom = state.canvas_viewport.zoom * state.canvas_fit();
+    let pane_w = cx.layout_size("main-pane").map(|s| s[0]).unwrap_or(1280.0);
+    let compact = pane_w < 760.0;
     let gpu = canvas_gpu_dots_active(state);
     let (stage_w, stage_h) = state.canvas_stage_size();
 
@@ -171,30 +175,31 @@ pub fn render_canvas(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppSta
         .radius(theme.radius_card)
         .fill(theme.card_fill)
         .border(1.0, theme.border)
-        .child(
-            row()
-                .gap(8.0)
-                .items_center()
-                .child(
-                    text("Hermes Dots")
-                        .font(TextStyle::new(14.0, 700.0))
-                        .color(theme.text),
-                )
-                .child(
-                    text(format!("{} spatial nodes", state.dots.len()))
-                        .font(theme.mono_sm)
-                        .color(theme.text_muted),
-                )
-                .child(formation_btn("Constellation", CanvasFormation::Constellation, "canvas-form-constellation"))
+        .child({
+            let mut left = row().gap(8.0).items_center();
+            if !compact {
+                left = left
+                    .child(
+                        text("Hermes Dots")
+                            .font(TextStyle::new(14.0, 700.0))
+                            .color(theme.text),
+                    )
+                    .child(
+                        text(format!("{} spatial nodes", state.dots.len()))
+                            .font(theme.mono_sm)
+                            .color(theme.text_muted),
+                    );
+            }
+            left.child(formation_btn("Constellation", CanvasFormation::Constellation, "canvas-form-constellation"))
                 .child(formation_btn("Orbit", CanvasFormation::Orbit, "canvas-form-orbit"))
-                .child(formation_btn("Grid", CanvasFormation::Grid, "canvas-form-grid")),
-        )
+                .child(formation_btn("Grid", CanvasFormation::Grid, "canvas-form-grid"))
+        })
         .child(
             row()
                 .gap(6.0)
                 .items_center()
                 .child(
-                    Button::new("−")
+                    Button::new("-")
                         .variant(ButtonVariant::Ghost)
                         .control_size(ControlSize::Small)
                         .on_press(|s: &mut AppState| s.canvas_zoom_step(-1))
@@ -455,7 +460,11 @@ pub fn render_canvas(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppSta
                 )
                 .child(
                     text(if busy { "thinking..." } else { dot.shape.label() })
-                        .font(theme.mono_sm)
+                        .font(TextStyle {
+                            size: theme.mono_sm.size * zoom,
+                            line_height: theme.mono_sm.line_height * zoom,
+                            ..theme.mono_sm
+                        })
                         .color(if busy { theme.semantic_working } else { accent }),
                 );
             field = field.child(node);

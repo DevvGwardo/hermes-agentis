@@ -253,7 +253,18 @@ pub fn render_home(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppState
     let viewport_h = measured.map(|r| r[3]).unwrap_or(800.0) as f64;
     let tier = home_stage_header_tier(viewport_h);
     let (base_w, base_h) = stage_portrait_dims(tier);
-    let stage_scale = (avail_w / base_w).min(1.0);
+    // Fit the portrait on both axes. On short windows the centered stage used
+    // to overflow under the mode bar and into the composer. `reserve` is the
+    // column's fixed height around the portrait: padding 32 + gaps 24 + mode
+    // bar 20 + mood line & decoded line 52 + composer 44, plus the FFT row
+    // (28) and horizon strip + gap (98) when the horizon is visible.
+    let mut reserve = 32.0 + 24.0 + 20.0 + 52.0 + 44.0;
+    if state.ui_config.horizon_visible {
+        reserve += 28.0 + 98.0;
+    }
+    let view_h = measured.map(|r| r[3]).unwrap_or(800.0);
+    let avail_h = (view_h - reserve).max(base_h * 0.3);
+    let stage_scale = (avail_w / base_w).min(avail_h / base_h).min(1.0);
     let (pw, ph) = (base_w * stage_scale, base_h * stage_scale);
     let strip_w = avail_w.min(680.0);
 

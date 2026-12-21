@@ -144,6 +144,10 @@ pub struct AppState {
     pub audio: AudioSnapshot,
 
     pub settings_open: bool,
+    /// Compact-window sidebar drawer (window narrower than 1000pt): the sidebar
+    /// renders as an overlay and starts closed so narrow windows give the
+    /// full width to the active view. Desktop widths ignore this flag.
+    pub compact_sidebar_open: bool,
     pub add_dot_modal_open: bool,
     pub add_dot_shape: CanvasShapeKind,
     pub phone_widget_open: bool,
@@ -484,6 +488,7 @@ impl AppState {
             },
 
             settings_open: false,
+            compact_sidebar_open: false,
             add_dot_modal_open: false,
             add_dot_shape: CanvasShapeKind::HermesOrb,
             phone_widget_open: false,
@@ -2754,6 +2759,21 @@ use voxcell_core::motion::{StaggerOptions, compute_stagger_delay_ms};
 
 /// Design-space size of the drafted dot field. Percentage space (TS parity)
 /// maps onto it: `x_pct = x / 860 * 100`, `y_pct = y / 520 * 100`.
+/// Canvas field size (points) measured at the default 1280x800 window with the
+/// sidebar open: the reference the 136pt dot nodes were laid out for.
+pub const CANVAS_REF_FIELD_W: f32 = 956.0;
+pub const CANVAS_REF_FIELD_H: f32 = 622.0;
+
+/// Node box / label scale for a field of `w` x `h` points: 1.0 at or above the
+/// reference field, shrinking along the tighter axis (clamped to 0.3 so a tiny
+/// field stays legible). Dot positions already map proportionally to the field.
+pub fn canvas_node_scale(w: f32, h: f32) -> f32 {
+    if !(w > 0.0) || !(h > 0.0) || !w.is_finite() || !h.is_finite() {
+        return 1.0;
+    }
+    (w / CANVAS_REF_FIELD_W).min(h / CANVAS_REF_FIELD_H).clamp(0.3, 1.0)
+}
+
 pub const CANVAS_DESIGN_W: f32 = 860.0;
 pub const CANVAS_DESIGN_H: f32 = 520.0;
 
@@ -3008,6 +3028,15 @@ impl AppState {
         (self.canvas_viewport.zoom - 1.0).abs() > 0.01
             || self.canvas_viewport.pan_x.abs() > 2.0
             || self.canvas_viewport.pan_y.abs() > 2.0
+    }
+
+    /// Extra scale for canvas node boxes / labels on fields smaller than the
+    /// 1280x800 reference field. Dot positions already map proportionally to
+    /// the field; without this the fixed 136pt nodes overlap and spill under
+    /// the bottom bar on compact windows. 1.0 on the default window.
+    pub fn canvas_fit(&self) -> f32 {
+        let (w, h) = self.canvas_stage_size();
+        canvas_node_scale(w, h)
     }
 
     /// Design-space point -> field-local screen px under the current viewport

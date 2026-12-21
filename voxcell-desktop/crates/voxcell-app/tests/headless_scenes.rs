@@ -119,3 +119,77 @@ fn scene_switching_via_nav_tabs_reaches_every_view() {
         assert_eq!(rt.state.active_view, view, "{key} switches view");
     }
 }
+
+fn rect_of(rt: &Runtime<AppState>, key: &str) -> [f32; 4] {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("{key} mounted"))
+        .rect
+}
+
+fn text_rect(rt: &Runtime<AppState>, label: &str) -> [f32; 4] {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.text.as_deref() == Some(label))
+        .unwrap_or_else(|| panic!("{label} label"))
+        .rect
+}
+
+fn settle(rt: &mut Runtime<AppState>) {
+    rt.settle_all();
+    for _ in 0..3 {
+        rt.frame(0.016);
+    }
+}
+
+#[test]
+fn compact_window_720x520_keeps_home_canvas_and_drawer_on_screen() {
+    // Home at the declared minimum window size: compact top bar keeps
+    // Settings on screen, the sidebar starts as a closed overlay drawer, and
+    // the portrait stage fits between the mode bar and the composer.
+    let mut rt = boot_main("idle", (720.0, 520.0));
+    settle(&mut rt);
+    assert!(rt.find("sidebar").is_none(), "compact sidebar starts closed");
+    assert!(rt.find("compact-sidebar-drawer").is_none());
+    assert!(rt.find("workspace-title").is_none(), "wordmark hidden in compact bar");
+    let stage = rect_of(&rt, "home-portrait-stage");
+    let mode = rect_of(&rt, "home-stage-controls");
+    let composer = rect_of(&rt, "home-composer");
+    assert!(stage[1] >= mode[1] + mode[3] - 0.5, "stage clears mode bar: stage={stage:?} mode={mode:?}");
+    assert!(stage[1] + stage[3] <= composer[1] + 0.5, "stage clears composer: stage={stage:?} composer={composer:?}");
+    assert!(stage[2] > 100.0 && stage[3] > 80.0, "stage stays legible after fitting: {stage:?}");
+    let settings = text_rect(&rt, "Settings");
+    assert!(settings[0] + settings[2] <= 720.0, "Settings inside window: {settings:?}");
+
+    // Top-bar toggle opens the overlay drawer, which fills the body below the bar.
+    let toggle = text_rect(&rt, "Show Sidebar");
+    let (tx, ty) = (toggle[0] + toggle[2] * 0.5, toggle[1] + toggle[3] * 0.5);
+    rt.pointer_down(tx, ty);
+    rt.pointer_up(tx, ty);
+    settle(&mut rt);
+    let drawer = rect_of(&rt, "compact-sidebar-drawer");
+    assert!((drawer[0]).abs() < 0.5 && (drawer[1] - 46.0).abs() < 0.5, "drawer at body origin: {drawer:?}");
+    assert!((drawer[2] - 296.0).abs() < 0.5 && (drawer[3] - (520.0 - 46.0)).abs() < 0.5, "drawer fills body: {drawer:?}");
+    let hide = text_rect(&rt, "Hide Sidebar");
+    let (hx, hy) = (hide[0] + hide[2] * 0.5, hide[1] + hide[3] * 0.5);
+    rt.pointer_down(hx, hy);
+    rt.pointer_up(hx, hy);
+    settle(&mut rt);
+    assert!(rt.find("compact-sidebar-drawer").is_none(), "drawer closes again");
+    assert!(!rt.state.compact_sidebar_open);
+
+    // Canvas at 720x520: the compact toolbar keeps + Add Dot on screen and the
+    // fitted nodes stay inside the measured field instead of sliding under the
+    // bottom bar.
+    let mut rt = boot_main("canvas", (720.0, 520.0));
+    settle(&mut rt);
+    let field = rect_of(&rt, "canvas-field");
+    let add_dot = rect_of(&rt, "canvas-add-dot");
+    assert!(add_dot[0] + add_dot[2] <= 720.0, "+ Add Dot inside window: {add_dot:?}");
+    for i in 0..rt.state.dots.len() {
+        let node = rect_of(&rt, &format!("canvas-node-dot-{i}"));
+        assert!(node[0] >= field[0] - 0.5 && node[0] + node[2] <= field[0] + field[2] + 0.5, "node dot-{i} inside field x: node={node:?} field={field:?}");
+        assert!(node[1] >= field[1] - 0.5 && node[1] + node[3] <= field[1] + field[3] + 0.5, "node dot-{i} inside field y: node={node:?} field={field:?}");
+    }
+}

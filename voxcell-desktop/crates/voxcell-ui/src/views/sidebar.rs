@@ -130,6 +130,9 @@ fn sidebar_session_infos(state: &AppState) -> Vec<GatewaySessionInfo> {
 /// Select a session channel; Home jumps to Thread once the channel has history.
 fn select_sidebar_channel(s: &mut AppState, channel_id: &str) {
     s.active_channel_id = channel_id.to_string();
+    // Compact-window drawer closes once a session is picked; desktop inline
+    // sidebar ignores this flag.
+    s.compact_sidebar_open = false;
     if s.active_view == ActiveView::Home
         && s.entries.iter().any(|e| e.channel_id == channel_id)
     {
@@ -231,7 +234,10 @@ pub fn render_sidebar(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppSt
                     Button::new("+ New")
                         .variant(ButtonVariant::Neutral)
                         .control_size(ControlSize::Small)
-                        .on_press(|s: &mut AppState| s.create_new_workspace_session(None))
+                        .on_press(|s: &mut AppState| {
+                            s.compact_sidebar_open = false;
+                            s.create_new_workspace_session(None);
+                        })
                         .build(k),
                 ),
         );
