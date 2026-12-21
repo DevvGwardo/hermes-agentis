@@ -24,6 +24,26 @@ import {
 
 const execFileAsync = promisify(execFile);
 
+/**
+ * Run a package-manager binary. On Windows, npm is an `npm.cmd` shim and Node
+ * refuses to execFile `.cmd`/`.bat` files directly (EINVAL), so route batch
+ * shims through the shell. All callers pass literal, non-user arguments.
+ */
+function execPackageManager(
+  bin: string,
+  args: string[],
+  options: { cwd: string; timeout: number }
+) {
+  const isWindowsBatch = process.platform === 'win32' && /\.(cmd|bat)$/i.test(bin);
+  if (isWindowsBatch) {
+    const comspec = process.env.ComSpec || 'cmd.exe';
+    const quote = (arg: string) => (/\s/.test(arg) ? `"${arg}"` : arg);
+    const commandLine = [bin, ...args].map(quote).join(' ');
+    return execFileAsync(comspec, ['/d', '/s', '/c', commandLine], options);
+  }
+  return execFileAsync(bin, args, options);
+}
+
 const MAX_BACKUPS = 12;
 
 export interface LocalBuildMetadata {
@@ -796,7 +816,7 @@ export async function applyGitPullUpdate(appRoot: string): Promise<{
       const bunBin = process.platform === 'win32' ? 'bun.exe' : 'bun';
       const hasBunBinary = async (): Promise<boolean> => {
         try {
-          await execFileAsync(bunBin, ['--version'], { cwd: appRoot, timeout: 5_000 });
+          await execPackageManager(bunBin, ['--version'], { cwd: appRoot, timeout: 5_000 });
           return true;
         } catch {
           return false;
@@ -805,13 +825,13 @@ export async function applyGitPullUpdate(appRoot: string): Promise<{
 
       if (/(^|\n)(package\.json|bun\.lock|package-lock\.json)(\n|$)/.test(changedFiles)) {
         const useBun = fs.existsSync(path.join(appRoot, 'bun.lock')) && (await hasBunBinary());
-        await execFileAsync(useBun ? bunBin : npmBin, ['install'], {
+        await execPackageManager(useBun ? bunBin : npmBin, ['install'], {
           cwd: appRoot,
           timeout: 120_000,
         });
         steps.push({ id: 'deps', label: 'Synced updated dependencies', status: 'ok' });
       }
-      await execFileAsync(npmBin, ['run', 'build'], {
+      await execPackageManager(npmBin, ['run', 'build'], {
         cwd: appRoot,
         timeout: 120_000,
       });

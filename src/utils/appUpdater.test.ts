@@ -347,7 +347,10 @@ test('applyGitPullUpdate fast-forwards an untracked branch (rune-desktop) withou
     const result = await applyGitPullUpdate(localDir);
     assert.equal(result.ok, true, `Expected update to succeed, got error: ${result.error}`);
     assert.equal(result.newCommit, upstreamSha);
-    assert.equal(fs.readFileSync(path.join(localDir, 'notes.txt'), 'utf8'), 'v2\n');
+    assert.equal(
+      fs.readFileSync(path.join(localDir, 'notes.txt'), 'utf8').replace(/\r\n/g, '\n'),
+      'v2\n'
+    );
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

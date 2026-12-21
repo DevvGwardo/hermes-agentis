@@ -26,5 +26,5 @@
     "noUnusedParameters": true,
     "noEmit": true
   },
-  "exclude": ["dist"]
+  "exclude": ["dist", "third_party"]
 }
