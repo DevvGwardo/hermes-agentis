@@ -2304,7 +2304,7 @@ pub fn render_portrait_loading_frame(
         }
     }
 
-    BrailleFrameGrid { cols, rows, cell_bits, cell_lums }
+    BrailleFrameGrid { cols, rows, cell_bits, cell_lums, sub_lums: Vec::new() }
 }
 
 /// Smoothly dissolves from the Braille orbital loader into the decoded real portrait
@@ -2354,7 +2354,7 @@ pub fn blend_loading_to_portrait_frame(
         }
     }
 
-    BrailleFrameGrid { cols, rows, cell_bits, cell_lums }
+    BrailleFrameGrid { cols, rows, cell_bits, cell_lums, sub_lums: Vec::new() }
 }
 
 // ---------------------------------------------------------------------------

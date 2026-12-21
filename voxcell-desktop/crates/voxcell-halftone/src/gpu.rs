@@ -109,6 +109,7 @@ mod tests {
             rows: 2,
             cell_bits: vec![0x01, 0xFF, 0x0F, 0x00],
             cell_lums: vec![20, 250, 130, 0],
+            sub_lums: Vec::new(),
         }
     }
 
@@ -176,6 +177,7 @@ mod tests {
             rows: 1,
             cell_bits: vec![0xFF, 0xFF],
             cell_lums: vec![30, 250], // tier 0 vs tier 4
+            sub_lums: Vec::new(),
         };
         let palette = resolve_portrait_tone_palette(
             ExpressionMood::Calm, false, false, false, false, 0.1, None,

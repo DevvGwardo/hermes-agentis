@@ -507,7 +507,7 @@ pub fn sample_horizon_grid(
         }
     }
 
-    BrailleFrameGrid { cols, rows, cell_bits, cell_lums }
+    BrailleFrameGrid { cols, rows, cell_bits, cell_lums, sub_lums: Vec::new() }
 }
 
 /// 5-tier horizon palette derived from the voice accent (BrailleHorizonCanvas buckets).

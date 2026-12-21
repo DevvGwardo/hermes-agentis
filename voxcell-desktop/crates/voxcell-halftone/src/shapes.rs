@@ -1192,6 +1192,7 @@ pub fn render_canvas_dot_rgba(
         rows,
         cell_bits,
         cell_lums,
+        sub_lums: Vec::new(),
     };
     rasterize_tonal_grid_rgba(pixel_w, pixel_h, &grid, &palette, dot_profile, bloom)
 }

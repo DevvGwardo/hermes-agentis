@@ -944,6 +944,7 @@ mod ts_parity {
             rows,
             cell_bits: vec![0xFF; cols * rows],
             cell_lums: vec![240; cols * rows],
+            sub_lums: Vec::new(),
         };
         let at_start = blend_loading_to_portrait_frame(&loading, &portrait, 0.0);
         assert_eq!(at_start.cell_bits, loading.cell_bits);
@@ -1113,5 +1114,58 @@ mod ts_parity {
                 prev = curr;
             }
         }
+    }
+
+    #[test]
+    fn blue_noise_matrix_is_a_complete_permutation_with_bounded_thresholds() {
+        let mut seen = [false; 256];
+        for &r in &BLUE_NOISE_16X16_RANKS {
+            assert!(!seen[r as usize], "rank {r} repeated");
+            seen[r as usize] = true;
+        }
+        assert!(seen.iter().all(|&s| s), "ranks must cover 0..=255");
+        for &v in &BLUE_NOISE_16X16_THRESH {
+            assert!((0.055..=0.940).contains(&v), "threshold {v} out of range");
+        }
+        // Edge-aware lock pulls thresholds toward 0.5 and clamps the lock at 0.72.
+        assert!((resolve_edge_aware_threshold(0.2, 0.72) - 0.416).abs() < 1e-4);
+        assert!((resolve_edge_aware_threshold(0.8, 0.72) - 0.584).abs() < 1e-4);
+        assert!(
+            (resolve_edge_aware_threshold(0.3, 5.0) - resolve_edge_aware_threshold(0.3, 0.72)).abs() < 1e-6
+        );
+    }
+
+    #[test]
+    fn blue_noise_packer_records_per_dot_luminance_and_stays_deterministic() {
+        let (cols, rows) = (16, 8);
+        let sub_w = cols * 2;
+        let sub_h = rows * 4;
+        let mut raw = vec![0.0_f32; sub_w * sub_h];
+        for sy in 0..sub_h {
+            for sx in 0..sub_w {
+                raw[sy * sub_w + sx] = if sx >= sub_w / 2 { 0.62 } else { 0.22 };
+            }
+        }
+        let a = pack_braille_subpixels_blue_noise(&raw, cols, rows);
+        let b = pack_braille_subpixels_ordered_bayer(&raw, cols, rows);
+        assert_eq!(a.cell_bits, b.cell_bits, "alias uses the same packer");
+        assert_eq!(a.sub_lums.len(), sub_w * sub_h);
+        let set_bits: usize = a.cell_bits.iter().map(|b| b.count_ones() as usize).sum();
+        assert!(set_bits > 0, "non-empty halftone");
+        assert_eq!(a.sub_lums.iter().filter(|&&v| v > 0).count(), set_bits, "one sub-luminance per set dot");
+
+        let half_row = |sy: usize, from: usize, to: usize| -> usize {
+            a.cell_bits[sy * cols + from..sy * cols + to].iter().map(|b| b.count_ones() as usize).sum()
+        };
+        let left: usize = (0..rows).map(|sy| half_row(sy, 0, cols / 2)).sum();
+        let right: usize = (0..rows).map(|sy| half_row(sy, cols / 2, cols)).sum();
+        assert!(right > left * 2, "bright side denser: left={left} right={right}");
+
+        let palette = resolve_portrait_tone_palette(ExpressionMood::Calm, false, false, false, false, 0.1, None);
+        let geom = DotGeometry::portrait(320.0, 294.0, cols, rows);
+        let dots = grid_to_tonal_dots(&a, &palette, &geom, DotProfile::Balanced, &PORTRAIT_TIER_THRESHOLDS);
+        assert_eq!(dots.len(), set_bits, "one dot per set subpixel bit");
+        let tiers: std::collections::BTreeSet<usize> = dots.iter().map(|d| d.tier).collect();
+        assert!(tiers.len() >= 2, "per-dot tiers vary: {tiers:?}");
     }
 }

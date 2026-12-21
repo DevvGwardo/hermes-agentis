@@ -43,6 +43,49 @@ pub const BAYER_THRESH_8X8: [f32; 64] = {
     out
 };
 
+/// Raw 16x16 toroidal void-and-cluster blue-noise rank matrix (complete
+/// permutation of 0..255), row-major. Ported from `brailleCanvasRaster.ts`:
+/// 4x larger tiling period and 256 tonal steps instead of Bayer's 8x8
+/// checkerboard, so skin gradients stipple isotropically without crosshatch.
+pub const BLUE_NOISE_16X16_RANKS: [u8; 256] = [
+    110, 231,   1, 203, 159,  63,  92,  30, 155,   4,  54, 198,  98, 148,   8, 220,
+    132,  56, 150,  83, 239, 177, 119, 207,  74, 250, 216,  21, 233, 123, 253,  75,
+     28, 185, 218, 109,  39,  18, 226,  48, 186, 112, 141,  68, 180,  89,  43, 172,
+    100, 236,  12, 137, 199,  99, 145, 166,  13,  91,  38, 164, 210,  15, 152, 202,
+    128,  78,  49, 169,  70, 254,  55, 127, 243, 195, 228, 120,  53, 108, 227,  61,
+    249, 160, 211, 118, 190,   3, 215,  84,  29,  64, 147,   5, 244, 138, 189,  19,
+     40, 107,  17, 235,  36, 149, 179, 111, 163, 217,  96, 182,  77,  33,  90, 171,
+    143, 196,  88,  60, 130,  95,  44, 238,  11, 133,  41, 225, 153, 200, 115, 224,
+     71, 229, 154, 181, 245, 208,  66, 193,  79, 204, 117,  67,  20, 255,  57,   0,
+    122,  45,  27, 103,   7, 161,  24, 140, 170,  32, 230, 174, 104, 134, 168, 213,
+    187, 248, 136, 205,  76, 121, 221, 106, 252,  59, 146,  14, 194,  81,  37,  97,
+     10,  85, 173,  58, 240, 183,  46,  87,   2, 126,  93, 242,  51, 206, 232, 158,
+     65, 223, 113,  16, 144,  31, 234, 151, 201, 178, 219, 157,  72, 139,  25, 125,
+    197,  34, 156, 209, 101,  80, 165, 114,  69,  23,  42, 116,   6, 176, 105, 241,
+    142,  94, 251,  50, 188, 222,   9,  52, 212, 237,  82, 191, 247, 214,  86,  47,
+     22, 175,  73, 124,  26, 135, 246, 184, 129, 102, 167, 131,  35,  62, 162, 192,
+];
+
+/// Normalized 16x16 blue-noise thresholds in [0.055, 0.940] for crisp deep
+/// blacks (<0.055) and solid peak highlights (>0.940).
+pub const BLUE_NOISE_16X16_THRESH: [f32; 256] = {
+    let mut out = [0.0_f32; 256];
+    let mut i = 0;
+    while i < 256 {
+        out[i] = 0.055 + ((BLUE_NOISE_16X16_RANKS[i] as f32 + 0.5) / 256.0) * 0.885;
+        i += 1;
+    }
+    out
+};
+
+/// Pulls a blue-noise threshold gently toward 0.50 on sharp high-contrast
+/// contours (eyes, lashes, teeth, mouth) while smooth skin gradients stay pure
+/// blue-noise (`resolveEdgeAwareThreshold` in `brailleCanvasRaster.ts`).
+pub fn resolve_edge_aware_threshold(base_threshold: f32, edge_lock_weight: f32) -> f32 {
+    let lock = edge_lock_weight.clamp(0.0, 0.72);
+    base_threshold + (0.5 - base_threshold) * lock
+}
+
 pub fn parse_hex_rgb(hex: &str) -> [u8; 3] {
     let clean = hex.strip_prefix('#').unwrap_or(hex);
     if clean.len() == 3 {
@@ -192,6 +235,10 @@ pub struct BrailleFrameGrid {
     pub rows: usize,
     pub cell_bits: Vec<u8>,
     pub cell_lums: Vec<u8>,
+    /// Per-subpixel (2*cols x 4*rows) luminance 0..=255 for the dots that were
+    /// set, giving each dot its own tonal tier instead of the 2x4 cell average.
+    /// Empty on legacy literals (tone falls back to `cell_lums`).
+    pub sub_lums: Vec<u8>,
 }
 
 impl BrailleFrameGrid {
@@ -207,55 +254,101 @@ impl BrailleFrameGrid {
     }
 }
 
-/// Contour-preserving unsharp contrast boost + deterministic ordered 8x8 Bayer halftone
-/// packing into Unicode Braille bits. Zero serpentine error-diffusion cascade -> zero
-/// liquid dot-boiling across frames (matches `renderHalftonePortrait` steps 2-3).
-pub fn pack_braille_subpixels_ordered_bayer(raw: &[f32], cols: usize, rows: usize) -> BrailleFrameGrid {
+/// Contour-preserving unsharp contrast boost + edge-aware 16x16 blue-noise
+/// halftone packing into Unicode Braille bits (port of `renderHalftonePortrait`
+/// steps 2-3 in `asciiPortraitEngine.ts`). Zero error-diffusion cascade -> zero
+/// liquid dot-boiling across frames; sharp contours lock toward 0.5 so eyes,
+/// lashes and mouth stay crisp while skin gradients stay pure blue-noise.
+pub fn pack_braille_subpixels_blue_noise(raw: &[f32], cols: usize, rows: usize) -> BrailleFrameGrid {
     let sub_w = cols * 2;
     let sub_h = rows * 4;
+    if cols == 0 || rows == 0 || raw.len() < sub_w * sub_h {
+        return BrailleFrameGrid {
+            cols,
+            rows,
+            cell_bits: vec![0u8; cols * rows],
+            cell_lums: vec![0u8; cols * rows],
+            sub_lums: Vec::new(),
+        };
+    }
     let mut work = vec![0.0_f32; sub_w * sub_h];
+    let mut edge = vec![0.0_f32; sub_w * sub_h];
 
-    // 1. Unsharp contrast boost (clamped 4-neighbor average).
+    // Active bounds: only sharpen/pack where the sampled portrait has signal.
+    let (mut active_min_x, mut active_max_x) = (sub_w, 0usize);
+    let (mut active_min_y, mut active_max_y) = (sub_h, 0usize);
+    let mut any_active = false;
     for sy in 0..sub_h {
         let row_off = sy * sub_w;
-        let up_off = sy.saturating_sub(1) * sub_w;
-        let dn_off = (sy + 1).min(sub_h - 1) * sub_w;
         for sx in 0..sub_w {
-            let idx = row_off + sx;
-            let c = raw[idx];
-            if c <= 0.03 {
-                work[idx] = 0.0;
-                continue;
+            if raw[row_off + sx] > 0.025 {
+                any_active = true;
+                active_min_x = active_min_x.min(sx);
+                active_max_x = active_max_x.max(sx);
+                active_min_y = active_min_y.min(sy);
+                active_max_y = active_max_y.max(sy);
             }
-            if c >= 0.94 {
-                work[idx] = 1.0;
-                continue;
-            }
-            let l = raw[row_off + sx.saturating_sub(1)];
-            let r = raw[row_off + (sx + 1).min(sub_w - 1)];
-            let u = raw[up_off + sx];
-            let d = raw[dn_off + sx];
-            let avg = (l + r + u + d) * 0.25;
-            let sharpened = c + (c - avg) * 0.48;
-            let mut t = ((sharpened - 0.03) * 1.075_268_8).clamp(0.0, 1.0);
-            t = t * 0.42 + t * t * (3.0 - 2.0 * t) * 0.58;
-            work[idx] = t;
         }
     }
 
-    // 2. Ordered 8x8 Bayer threshold packing into 2x4 Braille cells.
+    // 1. Contour-preserving unsharp contrast boost + edge-lock weights for
+    //    crisp eyes/mouth/teeth.
+    if any_active {
+        let sy_lo = active_min_y.saturating_sub(1);
+        let sy_hi = (active_max_y + 1).min(sub_h - 1);
+        let sx_lo = active_min_x.saturating_sub(1);
+        let sx_hi = (active_max_x + 1).min(sub_w - 1);
+        for sy in sy_lo..=sy_hi {
+            let row_off = sy * sub_w;
+            let up_off = sy.saturating_sub(1) * sub_w;
+            let dn_off = (sy + 1).min(sub_h - 1) * sub_w;
+            for sx in sx_lo..=sx_hi {
+                let idx = row_off + sx;
+                let c = raw[idx];
+                if c <= 0.03 {
+                    work[idx] = 0.0;
+                    continue;
+                }
+                if c >= 0.94 {
+                    work[idx] = 1.0;
+                    continue;
+                }
+                let l = raw[row_off + sx.saturating_sub(1)];
+                let r = raw[row_off + (sx + 1).min(sub_w - 1)];
+                let u = raw[up_off + sx];
+                let d = raw[dn_off + sx];
+                let diff = c - (l + r + u + d) * 0.25;
+                let abs_diff = diff.abs();
+                edge[idx] = if abs_diff > 0.045 {
+                    ((abs_diff - 0.045) * 3.2).min(0.64)
+                } else {
+                    0.0
+                };
+                let sharpened = c + diff * 0.50;
+                let mut t = (sharpened - 0.03) * 1.075_268_8;
+                t = if t <= 0.0 {
+                    0.0
+                } else if t >= 1.0 {
+                    1.0
+                } else {
+                    t * 0.42 + t * t * (3.0 - 2.0 * t) * 0.58
+                };
+                work[idx] = t;
+            }
+        }
+    }
+
+    // 2. Ordered 16x16 blue-noise + edge-aware contour-lock packing into 2x4
+    //    Braille cells, recording per-subpixel luminance for per-dot tonal tiers.
     let mut cell_bits = vec![0u8; cols * rows];
     let mut cell_lums = vec![0u8; cols * rows];
+    let mut sub_lums = vec![0u8; sub_w * sub_h];
     for r in 0..rows {
         let sy_base = r * 4;
         let r0 = sy_base * sub_w;
         let r1 = r0 + sub_w;
         let r2 = r1 + sub_w;
         let r3 = r2 + sub_w;
-        let b_row0 = (sy_base & 7) << 3;
-        let b_row1 = ((sy_base + 1) & 7) << 3;
-        let b_row2 = ((sy_base + 2) & 7) << 3;
-        let b_row3 = ((sy_base + 3) & 7) << 3;
         let cell_row = r * cols;
 
         for c in 0..cols {
@@ -271,27 +364,41 @@ pub fn pack_braille_subpixels_ordered_bayer(raw: &[f32], cols: usize, rows: usiz
             if lum_sum <= 0.04 {
                 continue;
             }
-            let bx0 = c2 & 7;
-            let bx1 = (c2 + 1) & 7;
             let mut bits = 0u8;
-            if work[r0 + c2] >= BAYER_THRESH_8X8[b_row0 + bx0] { bits |= 0x01; }
-            if work[r0 + c2 + 1] >= BAYER_THRESH_8X8[b_row0 + bx1] { bits |= 0x08; }
-            if work[r1 + c2] >= BAYER_THRESH_8X8[b_row1 + bx0] { bits |= 0x02; }
-            if work[r1 + c2 + 1] >= BAYER_THRESH_8X8[b_row1 + bx1] { bits |= 0x10; }
-            if work[r2 + c2] >= BAYER_THRESH_8X8[b_row2 + bx0] { bits |= 0x04; }
-            if work[r2 + c2 + 1] >= BAYER_THRESH_8X8[b_row2 + bx1] { bits |= 0x20; }
-            if work[r3 + c2] >= BAYER_THRESH_8X8[b_row3 + bx0] { bits |= 0x40; }
-            if work[r3 + c2 + 1] >= BAYER_THRESH_8X8[b_row3 + bx1] { bits |= 0x80; }
-
+            for (sy, sx, mask) in [
+                (sy_base, c2, 0x01u8),
+                (sy_base, c2 + 1, 0x08),
+                (sy_base + 1, c2, 0x02),
+                (sy_base + 1, c2 + 1, 0x10),
+                (sy_base + 2, c2, 0x04),
+                (sy_base + 2, c2 + 1, 0x20),
+                (sy_base + 3, c2, 0x40),
+                (sy_base + 3, c2 + 1, 0x80),
+            ] {
+                let idx = sy * sub_w + sx;
+                let w = work[idx];
+                let base_t = BLUE_NOISE_16X16_THRESH[(sy & 15) * 16 + (sx & 15)];
+                let t = resolve_edge_aware_threshold(base_t, edge[idx]);
+                if w >= t {
+                    bits |= mask;
+                    sub_lums[idx] = (w * 255.0 + 0.5) as u8;
+                }
+            }
             cell_lums[cell_row + c] = (lum_sum * 31.875 + 0.5).clamp(0.0, 255.0) as u8;
             cell_bits[cell_row + c] = bits;
         }
     }
 
-    BrailleFrameGrid { cols, rows, cell_bits, cell_lums }
+    BrailleFrameGrid { cols, rows, cell_bits, cell_lums, sub_lums }
 }
 
-/// Back-compat alias: the engine now uses ordered Bayer (not serpentine error diffusion).
+/// Packer name kept for existing callers: delegates to the 16x16 blue-noise +
+/// contour-lock packer (replaces the old ordered 8x8 Bayer path).
+pub fn pack_braille_subpixels_ordered_bayer(raw: &[f32], cols: usize, rows: usize) -> BrailleFrameGrid {
+    pack_braille_subpixels_blue_noise(raw, cols, rows)
+}
+
+/// Back-compat alias for the blue-noise packer (pre-upgrade callers keep working).
 pub fn diffuse_and_pack_braille_subpixels(raw: &[f32], cols: usize, rows: usize) -> BrailleFrameGrid {
     pack_braille_subpixels_ordered_bayer(raw, cols, rows)
 }
@@ -405,6 +512,12 @@ pub fn grid_to_tonal_dots(
 ) -> Vec<TonalDot> {
     let base_dot_px = (geom.dot_diameter * profile_scale(dot_profile)).max(0.72);
     let mut dots = Vec::new();
+    // Per-subpixel tonal precision (web `packSubpixelDotsToTonalBuckets`): when
+    // the packer recorded sub-luminances each dot is classified by its own
+    // brightness instead of the coarse 2x4 cell average, removing blocky tone
+    // bleed. Legacy grids without `sub_lums` fall back to the cell luminance.
+    let sub_w = grid.cols * 2;
+    let has_sub = grid.sub_lums.len() >= sub_w * grid.rows * 4;
     for r in 0..grid.rows {
         let base_y = r as f32 * geom.cell_h;
         let row_off = r * grid.cols;
@@ -413,18 +526,22 @@ pub fn grid_to_tonal_dots(
             if bits == 0 {
                 continue;
             }
-            let bright = grid.cell_lums[row_off + c] as f32 / 255.0;
-            let tier = tier_from_bright(bright, thresholds);
-            let dot_px = (base_dot_px * palette[tier].diameter_scale).max(0.65);
-            let radius = dot_px * 0.5;
+            let cell_bright = grid.cell_lums[row_off + c] as f32 / 255.0;
             let base_x = c as f32 * geom.cell_w;
             for &(mask, px, py) in &SUBPIXEL_BITS {
                 if bits & mask != 0 {
+                    let bright = if has_sub {
+                        grid.sub_lums[(r * 4 + py) * sub_w + c * 2 + px] as f32 / 255.0
+                    } else {
+                        cell_bright
+                    };
+                    let tier = tier_from_bright(bright, thresholds);
+                    let dot_px = (base_dot_px * palette[tier].diameter_scale).max(0.65);
                     // Top-left anchor (TS bucket layout), then the rasterizer's centering
                     // shift collapses to + base_dot_px/2 for the final dot center.
                     let x0 = base_x + (px as f32 + 0.5) * geom.dot_w - geom.dot_radius;
                     let y0 = base_y + (py as f32 + 0.5) * geom.dot_h - geom.dot_radius;
-                    dots.push(TonalDot { cx: x0 + base_dot_px * 0.5, cy: y0 + base_dot_px * 0.5, radius, tier });
+                    dots.push(TonalDot { cx: x0 + base_dot_px * 0.5, cy: y0 + base_dot_px * 0.5, radius: dot_px * 0.5, tier });
                 }
             }
         }
