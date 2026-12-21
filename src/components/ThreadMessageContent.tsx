@@ -28,6 +28,7 @@ import { extractMessageImages, type ChatImageItem } from '../utils/threadImages'
 import { isGlslFragmentBlock } from '../utils/shaderPresets';
 import { extractMessageGameAssets, type ChatAssetItem } from '../utils/threadAssets';
 import { DecodedText } from './DecodedText';
+import { GlbAssetCard } from './GlbAssetCard';
 import { ThreadImageGallery } from './ThreadImageGallery';
 
 interface ThreadMessageContentProps {
@@ -139,6 +140,15 @@ function InlineGameAssetStrip({
   return (
     <div data-testid="thread-game-asset-strip" className="my-2 flex flex-wrap gap-2">
       {assets.map((asset) => {
+        if (asset.kind === '3d' && (asset.extension === '.glb' || asset.extension === '.gltf')) {
+          return (
+            <GlbAssetCard
+              key={asset.key}
+              asset={asset}
+              onInspect={(a) => onSelectAsset?.(a)}
+            />
+          );
+        }
         const badgeClass =
           asset.kind === '3d'
             ? 'border-cyan-400/35 bg-cyan-500/15 text-cyan-200'

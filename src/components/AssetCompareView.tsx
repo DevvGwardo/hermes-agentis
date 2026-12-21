@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 import { ArrowLeftRight, Blend, Link2 } from 'lucide-react';
-import { clampSplitRatio } from '../utils/gameStageTools';
-import { withAssetCacheBust, type ThreadAssetItem } from '../utils/threadAssets';
+import { auditModelBudget, clampSplitRatio } from '../utils/gameStageTools';
+import { formatFileSize, withAssetCacheBust, type ThreadAssetItem } from '../utils/threadAssets';
 import { GameModelViewer, type ModelStats } from './GameModelViewer';
 
 interface AssetCompareViewProps {
@@ -52,12 +52,58 @@ export function AssetCompareView({
   const modelDeltas = useMemo(() => {
     if (!statsBefore || !statsAfter) return null;
     const fmt = (diff: number, unit: string) => `${diff > 0 ? '+' : ''}${diff.toLocaleString()} ${unit}`;
+
+    const beforeAudit = auditModelBudget({
+      profile: 'pc',
+      triangles: statsBefore.triangles,
+      meshes: statsBefore.meshes,
+      materials: statsBefore.materials,
+      width: statsBefore.width,
+      height: statsBefore.height,
+      depth: statsBefore.depth,
+      qaReport: statsBefore.qaReport,
+    });
+    const afterAudit = auditModelBudget({
+      profile: 'pc',
+      triangles: statsAfter.triangles,
+      meshes: statsAfter.meshes,
+      materials: statsAfter.materials,
+      width: statsAfter.width,
+      height: statsAfter.height,
+      depth: statsAfter.depth,
+      qaReport: statsAfter.qaReport,
+    });
+
+    const sizeDelta =
+      typeof beforeItem.sizeBytes === 'number' && typeof afterItem.sizeBytes === 'number'
+        ? (() => {
+            const diff = afterItem.sizeBytes - beforeItem.sizeBytes;
+            return `${diff > 0 ? '+' : diff < 0 ? '-' : ''}${formatFileSize(Math.abs(diff))}`;
+          })()
+        : null;
+
+    const c0Diff =
+      statsAfter.qaReport && statsBefore.qaReport
+        ? statsAfter.qaReport.color0Warnings.length - statsBefore.qaReport.color0Warnings.length
+        : null;
+    const rigBefore = statsBefore.qaReport
+      ? statsBefore.qaReport.skinning.unweightedVerts + statsBefore.qaReport.skinning.over4Influences
+      : null;
+    const rigAfter = statsAfter.qaReport
+      ? statsAfter.qaReport.skinning.unweightedVerts + statsAfter.qaReport.skinning.over4Influences
+      : null;
+    const rigDiff = rigBefore !== null && rigAfter !== null ? rigAfter - rigBefore : null;
+
     return {
       tris: fmt(statsAfter.triangles - statsBefore.triangles, 'tris'),
       meshes: fmt(statsAfter.meshes - statsBefore.meshes, 'meshes'),
       mats: fmt(statsAfter.materials - statsBefore.materials, 'mats'),
+      size: sizeDelta,
+      grade: `${beforeAudit.grade}→${afterAudit.grade}`,
+      color0: c0Diff !== null && (c0Diff !== 0 || statsAfter.qaReport!.color0Warnings.length > 0) ? `${c0Diff > 0 ? '+' : ''}${c0Diff} C0` : null,
+      rig: rigDiff !== null && (rigDiff !== 0 || rigAfter! > 0) ? `${rigDiff > 0 ? '+' : ''}${rigDiff} rig` : null,
     };
-  }, [statsBefore, statsAfter]);
+  }, [statsBefore, statsAfter, beforeItem.sizeBytes, afterItem.sizeBytes]);
 
   const pct = Math.round(splitRatio * 100);
 
@@ -230,6 +276,26 @@ export function AssetCompareView({
                 <span className="text-zinc-300">{modelDeltas.meshes}</span>
                 <span className="text-zinc-500">·</span>
                 <span className="text-zinc-300">{modelDeltas.mats}</span>
+                {modelDeltas.size && (
+                  <>
+                    <span className="text-zinc-500">·</span>
+                    <span className="text-zinc-200">{modelDeltas.size}</span>
+                  </>
+                )}
+                <span className="text-zinc-500">·</span>
+                <span className="text-emerald-200">QA {modelDeltas.grade}</span>
+                {modelDeltas.color0 && (
+                  <>
+                    <span className="text-zinc-500">·</span>
+                    <span className="text-rose-200">{modelDeltas.color0}</span>
+                  </>
+                )}
+                {modelDeltas.rig && (
+                  <>
+                    <span className="text-zinc-500">·</span>
+                    <span className="text-amber-200">{modelDeltas.rig}</span>
+                  </>
+                )}
               </div>
             </div>
           )}
