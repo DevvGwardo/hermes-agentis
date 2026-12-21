@@ -7,7 +7,9 @@
         "id": "a1",
         "isReasoning": true,
         "label": "Reasoning",
-        "timestamp": "11:57:09"
+        "status": "completed",
+        "timestamp": "11:57:09",
+        "toolKind": "reasoning"
       },
       "input": {
         "entry": {
@@ -32,7 +34,9 @@
         "id": "x1",
         "isReasoning": true,
         "label": "Reasoning",
-        "timestamp": "11:57:09"
+        "status": "completed",
+        "timestamp": "11:57:09",
+        "toolKind": "reasoning"
       },
       "input": {
         "entry": {
@@ -54,7 +58,9 @@
         "icon": "commentary",
         "id": "a2",
         "label": "Commentary",
-        "timestamp": "11:57:00"
+        "status": "completed",
+        "timestamp": "11:57:00",
+        "toolKind": "commentary"
       },
       "input": {
         "entry": {
@@ -78,7 +84,9 @@
         "id": "a6",
         "isReasoning": false,
         "label": "Spawned subagent for RUNE research",
-        "timestamp": "11:57:04"
+        "status": "completed",
+        "timestamp": "11:57:04",
+        "toolKind": "agent"
       },
       "input": {
         "entry": {
@@ -102,7 +110,9 @@
         "id": "a5",
         "isReasoning": false,
         "label": "terminal",
-        "timestamp": "11:57:03"
+        "status": "completed",
+        "timestamp": "11:57:03",
+        "toolKind": "terminal"
       },
       "input": {
         "entry": {
@@ -126,7 +136,9 @@
         "id": "a7",
         "isReasoning": false,
         "label": "Opened gateway docs — https",
-        "timestamp": "11:57:05"
+        "status": "completed",
+        "timestamp": "11:57:05",
+        "toolKind": "web"
       },
       "input": {
         "entry": {
@@ -150,7 +162,9 @@
         "id": "x2",
         "isReasoning": false,
         "label": "Read the Cargo manifest",
-        "timestamp": "11:57:00"
+        "status": "completed",
+        "timestamp": "11:57:00",
+        "toolKind": "file"
       },
       "input": {
         "entry": {
@@ -173,7 +187,9 @@
         "id": "x3",
         "isReasoning": false,
         "label": "New agent session attached",
-        "timestamp": "11:57:01"
+        "status": "completed",
+        "timestamp": "11:57:01",
+        "toolKind": "agent"
       },
       "input": {
         "entry": {
@@ -196,7 +212,9 @@
         "id": "x4",
         "isReasoning": false,
         "label": "terminal",
-        "timestamp": "11:57:02"
+        "status": "completed",
+        "timestamp": "11:57:02",
+        "toolKind": "terminal"
       },
       "input": {
         "entry": {
@@ -219,7 +237,9 @@
         "id": "x5",
         "isReasoning": false,
         "label": "terminal",
-        "timestamp": "11:57:03"
+        "status": "completed",
+        "timestamp": "11:57:03",
+        "toolKind": "terminal"
       },
       "input": {
         "entry": {
@@ -242,7 +262,9 @@
         "id": "x6",
         "isReasoning": false,
         "label": "Gateway probe",
-        "timestamp": "11:57:04"
+        "status": "completed",
+        "timestamp": "11:57:04",
+        "toolKind": "web"
       },
       "input": {
         "entry": {
@@ -265,7 +287,9 @@
         "id": "x7",
         "isReasoning": false,
         "label": "Idle",
-        "timestamp": "11:57:05"
+        "status": "completed",
+        "timestamp": "11:57:05",
+        "toolKind": "status"
       },
       "input": {
         "entry": {

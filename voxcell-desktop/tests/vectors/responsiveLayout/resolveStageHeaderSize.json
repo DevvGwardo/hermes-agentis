@@ -191,7 +191,7 @@
       "name": "queue@699"
     },
     {
-      "expected": "strip",
+      "expected": "compact",
       "input": {
         "params": {
           "panelView": "queue",
@@ -201,7 +201,7 @@
       "name": "queue@700"
     },
     {
-      "expected": "strip",
+      "expected": "compact",
       "input": {
         "params": {
           "panelView": "queue",
@@ -211,7 +211,7 @@
       "name": "queue@768"
     },
     {
-      "expected": "strip",
+      "expected": "compact",
       "input": {
         "params": {
           "panelView": "queue",
@@ -251,7 +251,7 @@
       "name": "cli@699"
     },
     {
-      "expected": "strip",
+      "expected": "compact",
       "input": {
         "params": {
           "panelView": "cli",
@@ -261,7 +261,7 @@
       "name": "cli@700"
     },
     {
-      "expected": "strip",
+      "expected": "compact",
       "input": {
         "params": {
           "panelView": "cli",
@@ -271,7 +271,7 @@
       "name": "cli@768"
     },
     {
-      "expected": "strip",
+      "expected": "compact",
       "input": {
         "params": {
           "panelView": "cli",

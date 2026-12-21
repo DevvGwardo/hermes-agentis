@@ -9,7 +9,9 @@
           "isReasoning": false,
           "label": "terminal",
           "repeatCount": 3,
-          "timestamp": "11:57:03"
+          "status": "completed",
+          "timestamp": "11:57:03",
+          "toolKind": "terminal"
         },
         {
           "detail": "weighing GPU instancing options",
@@ -18,7 +20,9 @@
           "isReasoning": true,
           "label": "Reasoning",
           "repeatCount": 1,
-          "timestamp": "11:57:09"
+          "status": "completed",
+          "timestamp": "11:57:09",
+          "toolKind": "reasoning"
         },
         {
           "detail": "cargo check",
@@ -27,7 +31,9 @@
           "isReasoning": false,
           "label": "terminal",
           "repeatCount": 1,
-          "timestamp": "11:57:02"
+          "status": "running",
+          "timestamp": "11:57:02",
+          "toolKind": "terminal"
         },
         {
           "detail": "checking the vendor patches first",
@@ -35,7 +41,9 @@
           "id": "a2",
           "label": "Commentary",
           "repeatCount": 1,
-          "timestamp": "11:57:00"
+          "status": "completed",
+          "timestamp": "11:57:00",
+          "toolKind": "commentary"
         },
         {
           "detail": "checking the vendor patches first",
@@ -43,7 +51,9 @@
           "id": "a2b",
           "label": "Commentary",
           "repeatCount": 1,
-          "timestamp": "11:57:00"
+          "status": "completed",
+          "timestamp": "11:57:00",
+          "toolKind": "commentary"
         }
       ],
       "input": {
@@ -54,7 +64,9 @@
             "id": "a5",
             "isReasoning": false,
             "label": "terminal",
-            "timestamp": "11:57:03"
+            "status": "completed",
+            "timestamp": "11:57:03",
+            "toolKind": "terminal"
           },
           {
             "detail": "completed",
@@ -62,7 +74,9 @@
             "id": "a5b",
             "isReasoning": false,
             "label": "terminal",
-            "timestamp": "11:57:03"
+            "status": "completed",
+            "timestamp": "11:57:03",
+            "toolKind": "terminal"
           },
           {
             "detail": "completed",
@@ -70,7 +84,9 @@
             "id": "a5c",
             "isReasoning": false,
             "label": "terminal",
-            "timestamp": "11:57:03"
+            "status": "completed",
+            "timestamp": "11:57:03",
+            "toolKind": "terminal"
           },
           {
             "detail": "weighing GPU instancing options",
@@ -78,7 +94,9 @@
             "id": "a1",
             "isReasoning": true,
             "label": "Reasoning",
-            "timestamp": "11:57:09"
+            "status": "completed",
+            "timestamp": "11:57:09",
+            "toolKind": "reasoning"
           },
           {
             "detail": "cargo check",
@@ -86,21 +104,27 @@
             "id": "a4",
             "isReasoning": false,
             "label": "terminal",
-            "timestamp": "11:57:02"
+            "status": "running",
+            "timestamp": "11:57:02",
+            "toolKind": "terminal"
           },
           {
             "detail": "checking the vendor patches first",
             "icon": "commentary",
             "id": "a2",
             "label": "Commentary",
-            "timestamp": "11:57:00"
+            "status": "completed",
+            "timestamp": "11:57:00",
+            "toolKind": "commentary"
           },
           {
             "detail": "checking the vendor patches first",
             "icon": "commentary",
             "id": "a2b",
             "label": "Commentary",
-            "timestamp": "11:57:00"
+            "status": "completed",
+            "timestamp": "11:57:00",
+            "toolKind": "commentary"
           }
         ]
       },

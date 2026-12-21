@@ -25,7 +25,9 @@
               "id": "a1",
               "isReasoning": true,
               "label": "Reasoning",
-              "timestamp": "11:57:09"
+              "status": "completed",
+              "timestamp": "11:57:09",
+              "toolKind": "reasoning"
             },
             {
               "detail": "completed",
@@ -33,7 +35,9 @@
               "id": "a5",
               "isReasoning": false,
               "label": "terminal",
-              "timestamp": "11:57:03"
+              "status": "completed",
+              "timestamp": "11:57:03",
+              "toolKind": "terminal"
             }
           ],
           "kind": "trace"
@@ -61,7 +65,9 @@
               "id": "a9",
               "isReasoning": false,
               "label": "terminal",
-              "timestamp": "11:57:07"
+              "status": "completed",
+              "timestamp": "11:57:07",
+              "toolKind": "terminal"
             }
           ],
           "kind": "trace"
@@ -89,7 +95,9 @@
               "id": "b1",
               "isReasoning": true,
               "label": "Reasoning",
-              "timestamp": "11:57:09"
+              "status": "completed",
+              "timestamp": "11:57:09",
+              "toolKind": "reasoning"
             },
             {
               "detail": "",
@@ -97,7 +105,9 @@
               "id": "b2",
               "isReasoning": false,
               "label": "Running terminal",
-              "timestamp": "11:57:01"
+              "status": "running",
+              "timestamp": "11:57:01",
+              "toolKind": "terminal"
             }
           ],
           "kind": "trace"
@@ -230,7 +240,9 @@
               "id": "a1",
               "isReasoning": true,
               "label": "Reasoning",
-              "timestamp": "11:57:09"
+              "status": "completed",
+              "timestamp": "11:57:09",
+              "toolKind": "reasoning"
             },
             {
               "detail": "completed",
@@ -238,7 +250,9 @@
               "id": "a5",
               "isReasoning": false,
               "label": "terminal",
-              "timestamp": "11:57:03"
+              "status": "completed",
+              "timestamp": "11:57:03",
+              "toolKind": "terminal"
             }
           ],
           "kind": "trace"
@@ -266,7 +280,9 @@
               "id": "a9",
               "isReasoning": false,
               "label": "terminal",
-              "timestamp": "11:57:07"
+              "status": "completed",
+              "timestamp": "11:57:07",
+              "toolKind": "terminal"
             }
           ],
           "kind": "trace"
@@ -294,7 +310,9 @@
               "id": "b1",
               "isReasoning": true,
               "label": "Reasoning",
-              "timestamp": "11:57:09"
+              "status": "completed",
+              "timestamp": "11:57:09",
+              "toolKind": "reasoning"
             },
             {
               "detail": "",
@@ -302,7 +320,9 @@
               "id": "b2",
               "isReasoning": false,
               "label": "Running terminal",
-              "timestamp": "11:57:01"
+              "status": "running",
+              "timestamp": "11:57:01",
+              "toolKind": "terminal"
             }
           ],
           "kind": "trace"
@@ -435,7 +455,9 @@
               "id": "a1",
               "isReasoning": true,
               "label": "Reasoning",
-              "timestamp": "11:57:09"
+              "status": "completed",
+              "timestamp": "11:57:09",
+              "toolKind": "reasoning"
             },
             {
               "detail": "completed",
@@ -443,7 +465,9 @@
               "id": "a5",
               "isReasoning": false,
               "label": "terminal",
-              "timestamp": "11:57:03"
+              "status": "completed",
+              "timestamp": "11:57:03",
+              "toolKind": "terminal"
             }
           ],
           "kind": "trace"
@@ -471,7 +495,9 @@
               "id": "a9",
               "isReasoning": false,
               "label": "terminal",
-              "timestamp": "11:57:07"
+              "status": "completed",
+              "timestamp": "11:57:07",
+              "toolKind": "terminal"
             }
           ],
           "kind": "trace"
@@ -596,7 +622,9 @@
               "id": "a5",
               "isReasoning": false,
               "label": "terminal",
-              "timestamp": "11:57:03"
+              "status": "completed",
+              "timestamp": "11:57:03",
+              "toolKind": "terminal"
             }
           ],
           "kind": "trace"
@@ -706,7 +734,9 @@
               "id": "a4",
               "isReasoning": false,
               "label": "terminal",
-              "timestamp": "11:57:02"
+              "status": "running",
+              "timestamp": "11:57:02",
+              "toolKind": "terminal"
             },
             {
               "detail": "completed",
@@ -714,7 +744,9 @@
               "id": "a5",
               "isReasoning": false,
               "label": "terminal",
-              "timestamp": "11:57:03"
+              "status": "completed",
+              "timestamp": "11:57:03",
+              "toolKind": "terminal"
             }
           ],
           "kind": "trace"
