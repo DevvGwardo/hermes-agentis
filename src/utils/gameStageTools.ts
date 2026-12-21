@@ -1,4 +1,5 @@
 import type { ThreadAssetItem } from './threadAssets';
+import { MAX_WEIGHT_SUM_ERROR_THRESHOLD, type GlbQaReport } from './glbQaInspector';
 
 export interface SpriteFrameRect {
   x: number;
@@ -215,6 +216,7 @@ export function auditModelBudget(opts: {
   height: number;
   depth: number;
   textures?: ReadonlyArray<TextureDimInfo>;
+  qaReport?: GlbQaReport | null;
 }): ModelBudgetAudit {
   const limits = BUDGET_LIMITS[opts.profile];
   const checks: ModelAuditCheck[] = [];
@@ -321,6 +323,67 @@ export function auditModelBudget(opts: {
     });
   }
 
+  // 6. Optional GLB QA invariants (from glbQaInspector)
+  const qa = opts.qaReport;
+  if (qa) {
+    if (qa.color0Warnings.length > 0) {
+      const hasFail = qa.color0Warnings.some((w) => w.severity === 'fail');
+      checks.push({
+        id: 'color0',
+        label: 'COLOR_0',
+        value: `${qa.color0Warnings.length} mesh(es)`,
+        status: hasFail ? 'fail' : 'warn',
+        detail: qa.color0Warnings[0].reason,
+      });
+    }
+    if (qa.skinning.skinnedMeshCount > 0) {
+      const sk = qa.skinning;
+      checks.push({
+        id: 'skinning',
+        label: 'Skinning',
+        value:
+          sk.status === 'pass'
+            ? `clean (<= ${MAX_WEIGHT_SUM_ERROR_THRESHOLD.toExponential(1)})`
+            : `${sk.unweightedVerts} unweighted · ${sk.over4Influences} >4`,
+        status: sk.status === 'fail' ? 'fail' : sk.status === 'warn' ? 'warn' : 'pass',
+        detail:
+          sk.status === 'fail'
+            ? 'Run vertex_group_limit_total(limit=4) and normalize weights in Blender.'
+            : sk.status === 'warn'
+            ? `Max weight-sum error ${sk.maxWeightSumError.toExponential(2)} exceeds ${MAX_WEIGHT_SUM_ERROR_THRESHOLD.toExponential(2)}.`
+            : 'All skinned vertices normalized within 4 bone influences.',
+      });
+    }
+    if (qa.missingUvs.length > 0) {
+      checks.push({
+        id: 'uvs',
+        label: 'UVMap',
+        value: `${qa.missingUvs.length} missing`,
+        status: 'warn',
+        detail: `Missing UVMap on ${qa.missingUvs.slice(0, 3).map((m) => m.meshName).join(', ')}.`,
+      });
+    }
+    const flaggedPink = qa.magentaTextures.filter((t) => t.flagged);
+    if (flaggedPink.length > 0) {
+      checks.push({
+        id: 'magenta',
+        label: 'Textures (Pink)',
+        value: `${flaggedPink.length} flagged`,
+        status: 'fail',
+        detail: `Missing-texture magenta pixels detected on ${flaggedPink.map((t) => t.label).join(', ')}.`,
+      });
+    }
+    if (qa.unclosedClips > 0) {
+      checks.push({
+        id: 'loop-closure',
+        label: 'Loop Closure',
+        value: `${qa.unclosedClips} unclosed`,
+        status: 'warn',
+        detail: 'First and last keyframes differ on one or more position/rotation tracks.',
+      });
+    }
+  }
+
   const failCount = checks.filter((c) => c.status === 'fail').length;
   const warnCount = checks.filter((c) => c.status === 'warn').length;
   const grade: 'A' | 'B' | 'C' | 'D' =
@@ -335,7 +398,8 @@ export function auditModelBudget(opts: {
 export function buildOptimizationPrompt(
   filename: string,
   rawSource: string,
-  audit: ModelBudgetAudit
+  audit: ModelBudgetAudit,
+  qaReport?: GlbQaReport | null
 ): string {
   const issues = audit.checks.filter((c) => c.status !== 'pass');
   const target = rawSource || filename;
@@ -345,7 +409,15 @@ export function buildOptimizationPrompt(
   const bullets = issues
     .map((i) => `- ${i.label} (${i.value}): ${i.detail}`)
     .join('\n');
-  return `Optimize 3D asset \`${target}\` for ${audit.profile.toUpperCase()} target (current grade ${audit.grade}):\n${bullets}`;
+  const extras: string[] = [];
+  if (qaReport && qaReport.aoUv2CopiedCount > 0) {
+    extras.push(`Note: Auto-copied uv -> uv2 on ${qaReport.aoUv2CopiedCount} mesh(es) for r128 aoMap parity.`);
+  }
+  if (qaReport && qaReport.colliderMeshNames.length > 0) {
+    extras.push(`Note: ${qaReport.colliderMeshNames.length} collider mesh(es) detected (${qaReport.colliderMeshNames.slice(0, 4).join(', ')}).`);
+  }
+  const extraBlock = extras.length > 0 ? `\n\n${extras.join('\n')}` : '';
+  return `Optimize 3D asset \`${target}\` for ${audit.profile.toUpperCase()} target (current grade ${audit.grade}):\n${bullets}${extraBlock}`;
 }
 
 export type TurnaroundCameraPreset = 'hero' | 'front' | 'back' | 'left' | 'right' | 'top';

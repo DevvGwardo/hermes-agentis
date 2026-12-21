@@ -36,6 +36,7 @@ import {
   Sliders,
   Triangle,
   Video,
+  ShieldCheck,
   Square,
 } from 'lucide-react';
 import {
@@ -53,8 +54,13 @@ import {
   type TextureDimInfo,
 } from '../utils/gameStageTools';
 import { buildLocalDirAssetUrl, withAssetCacheBust } from '../utils/threadAssets';
+import {
+  buildVisualQaPrompt,
+  inspectLoadedModelQa,
+  type GlbQaReport,
+} from '../utils/glbQaInspector';
 
-export type LightingPreset = 'studio' | 'sunset' | 'night' | 'unlit';
+export type LightingPreset = 'studio' | 'harbor-day' | 'sunset' | 'night' | 'unlit';
 export type CameraPreset = 'hero' | 'front' | 'back' | 'left' | 'right' | 'side' | 'top';
 export type ShadingMode =
   | 'pbr'
@@ -332,6 +338,10 @@ export function GameModelViewer({
   const [showVertexNormals, setShowVertexNormals] = useState(false);
   const [showSkeleton, setShowSkeleton] = useState(false);
   const [showScaleRef, setShowScaleRef] = useState(false);
+  const [showColliders, setShowColliders] = useState(false);
+  const [enforceFrontSide, setEnforceFrontSide] = useState(false);
+  const [qaReport, setQaReport] = useState<GlbQaReport | null>(null);
+  const [sentVisualQa, setSentVisualQa] = useState(false);
   const [boneCount, setBoneCount] = useState(0);
   const [autoRotate, setAutoRotate] = useState(false);
   const [lighting, setLighting] = useState<LightingPreset>('studio');
@@ -373,6 +383,8 @@ export function GameModelViewer({
     showVertexNormals,
     showSkeleton,
     showScaleRef,
+    showColliders,
+    enforceFrontSide,
     autoRotate,
     lighting,
     orthoMode,
@@ -393,6 +405,8 @@ export function GameModelViewer({
     showVertexNormals,
     showSkeleton,
     showScaleRef,
+    showColliders,
+    enforceFrontSide,
     autoRotate,
     lighting,
     orthoMode,
@@ -426,7 +440,7 @@ export function GameModelViewer({
 
   useEffect(() => {
     sceneApiRef.current?.applyVisualFlags();
-  }, [shadingMode, showGrid, showAxes, showBBox, showVertexNormals, showSkeleton, showScaleRef, autoRotate, lighting, orthoMode, exposure, sliceEnabled, sliceAxis, slicePercent, measureMode]);
+  }, [shadingMode, showGrid, showAxes, showBBox, showVertexNormals, showSkeleton, showScaleRef, showColliders, enforceFrontSide, autoRotate, lighting, orthoMode, exposure, sliceEnabled, sliceAxis, slicePercent, measureMode]);
 
   useEffect(() => {
     sceneApiRef.current?.selectClip(activeClipIdx);
@@ -462,6 +476,7 @@ export function GameModelViewer({
     setAnimDuration(0);
     setMorphTargets([]);
     setUvSummary(null);
+    setQaReport(null);
     setPickedMesh(null);
     setMeasureResult(null);
     setMeasurePointCount(0);
@@ -637,6 +652,17 @@ export function GameModelViewer({
     let boxHelper: THREE.BoxHelper | null = null;
     let vertexNormalsHelper: THREE.LineSegments | null = null;
     let skeletonHelper: THREE.SkeletonHelper | null = null;
+    const colliderOverlayGroup = new THREE.Group();
+    colliderOverlayGroup.name = '__collider_overlay__';
+    colliderOverlayGroup.visible = stateRef.current.showColliders;
+    scene.add(colliderOverlayGroup);
+    const colliderWireMat = new THREE.LineBasicMaterial({
+      color: 0xf59e0b,
+      transparent: true,
+      opacity: 0.9,
+      depthTest: false,
+    });
+    const originalMaterialSides = new Map<THREE.Material, THREE.Side>();
     const scaleRefGroup = createHumanScaleReference();
     scaleRefGroup.visible = stateRef.current.showScaleRef;
     scene.add(scaleRefGroup);
@@ -714,6 +740,7 @@ export function GameModelViewer({
       if (boxHelper) boxHelper.visible = s.showBBox;
       if (vertexNormalsHelper) vertexNormalsHelper.visible = s.showVertexNormals;
       if (skeletonHelper) skeletonHelper.visible = s.showSkeleton;
+      colliderOverlayGroup.visible = s.showColliders;
       scaleRefGroup.visible = s.showScaleRef;
       controls.autoRotate = s.autoRotate;
       controls.autoRotateSpeed = 2.2;
@@ -731,6 +758,19 @@ export function GameModelViewer({
         rimLight.intensity = 1.0;
         unlitAmbient.intensity = 0;
         renderer.toneMappingExposure = 1.1;
+      } else if (s.lighting === 'harbor-day') {
+        scene.background = new THREE.Color(0x0c192c);
+        scene.environment = envTarget.texture;
+        hemiLight.color.setHex(0xbae6fd);
+        hemiLight.groundColor.setHex(0x1e3a5f);
+        hemiLight.intensity = 1.25;
+        keyLight.color.setHex(0xfff4d6);
+        keyLight.intensity = 3.0;
+        keyLight.position.set(7, 9, 5);
+        rimLight.color.setHex(0x7dd3fc);
+        rimLight.intensity = 0.85;
+        unlitAmbient.intensity = 0;
+        renderer.toneMappingExposure = 1.05;
       } else if (s.lighting === 'sunset') {
         scene.background = new THREE.Color(0x120d14);
         scene.environment = envTarget.texture;
@@ -811,7 +851,14 @@ export function GameModelViewer({
         for (const om of origList) {
           if (om) {
             om.clippingPlanes = activePlanes;
-            om.needsUpdate = false;
+            const origSide = originalMaterialSides.get(om);
+            if (origSide !== undefined) {
+              const targetSide = s.enforceFrontSide ? THREE.FrontSide : origSide;
+              if (om.side !== targetSide) {
+                om.side = targetSide;
+                om.needsUpdate = true;
+              }
+            }
           }
         }
         if (s.shadingMode === 'normals') {
@@ -1181,6 +1228,10 @@ export function GameModelViewer({
           }
           // Temporarily restore original PBR materials and hide wire overlays for a clean game-ready GLB
           const prevMats = new Map<THREE.Mesh, THREE.Material | THREE.Material[]>();
+          for (const [mat, origSide] of originalMaterialSides.entries()) {
+            mat.side = origSide;
+            mat.needsUpdate = true;
+          }
           for (const [mesh, origMat] of originalMaterials.entries()) {
             prevMats.set(mesh, mesh.material);
             mesh.material = origMat;
@@ -1256,7 +1307,10 @@ export function GameModelViewer({
         if (mesh.material) {
           originalMaterials.set(mesh, mesh.material);
           const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-          for (const m of mats) matSet.add(m);
+          for (const m of mats) {
+            matSet.add(m);
+            if (!originalMaterialSides.has(m)) originalMaterialSides.set(m, m.side);
+          }
         }
 
         // Attach hidden wireframe overlay child for Wire+ inspection
@@ -1397,6 +1451,25 @@ export function GameModelViewer({
       gridHelper.scale.set(gridScale, 1, gridScale);
       axesHelper.scale.setScalar(Math.max(0.5, frameRadius * 0.7));
       scaleRefGroup.position.set(-Math.max(size.x * 0.6 + 0.55, 1.05), 0, 0);
+
+      // Run live GLB QA inspection (also copies uv -> uv2 for r128 aoMap parity)
+      const qa = inspectLoadedModelQa(root, loadedClips, { copyAoUv2: true });
+      setQaReport(qa);
+
+      // Build translucent amber wireframe overlays for COL_* / *collider* meshes
+      root.updateMatrixWorld(true);
+      const colUuidSet = new Set(qa.colliderMeshUuids);
+      root.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (!mesh.isMesh || !mesh.geometry || !colUuidSet.has(mesh.uuid)) return;
+        const cGeo = new THREE.WireframeGeometry(mesh.geometry);
+        const cLines = new THREE.LineSegments(cGeo, colliderWireMat);
+        cLines.matrixAutoUpdate = false;
+        cLines.matrix.copy(mesh.matrixWorld);
+        cLines.matrixWorld.copy(mesh.matrixWorld);
+        cLines.renderOrder = 10;
+        colliderOverlayGroup.add(cLines);
+      });
 
       if (loadedClips.length > 0) {
         clips = loadedClips;
@@ -1669,6 +1742,17 @@ export function GameModelViewer({
         scene.remove(skeletonHelper);
         skeletonHelper.geometry.dispose();
       }
+      while (colliderOverlayGroup.children.length > 0) {
+        const ch = colliderOverlayGroup.children[0] as THREE.LineSegments;
+        colliderOverlayGroup.remove(ch);
+        if (ch.geometry) ch.geometry.dispose();
+      }
+      scene.remove(colliderOverlayGroup);
+      colliderWireMat.dispose();
+      for (const [mat, origSide] of originalMaterialSides.entries()) {
+        mat.side = origSide;
+      }
+      originalMaterialSides.clear();
       scene.remove(scaleRefGroup);
       disposeObject3D(scaleRefGroup);
       if (loadedRoot) {
@@ -1696,7 +1780,7 @@ export function GameModelViewer({
   }, [src, rawSource, isLocalFile, filename, extension, reloadNonce]);
 
   const cycleLighting = () => {
-    const order: LightingPreset[] = ['studio', 'sunset', 'night', 'unlit'];
+    const order: LightingPreset[] = ['studio', 'harbor-day', 'sunset', 'night', 'unlit'];
     setLighting((cur) => order[(order.indexOf(cur) + 1) % order.length]);
   };
 
@@ -1744,6 +1828,24 @@ export function GameModelViewer({
     await onSendSnapshotToChat(dataUrl, sheetName);
     setSentSheet(true);
     window.setTimeout(() => setSentSheet(false), 1800);
+  };
+
+  const handleRunVisualQa = async () => {
+    if (!qaReport) return;
+    const summaryLine = stats
+      ? `${formatCompactCount(stats.triangles)} tris · ${stats.meshes} meshes · ${stats.materials} mats · ${formatDim(stats.width)}×${formatDim(stats.height)}×${formatDim(stats.depth)}m`
+      : '';
+    const prompt = buildVisualQaPrompt(filename, rawSource || filename, qaReport, summaryLine);
+    const dataUrl = sceneApiRef.current?.captureTurnaroundSheet(filename, summaryLine);
+    const stem = filename.replace(/\.[^.]+$/, '') || 'model';
+    if (onSendSnapshotToChat && dataUrl) {
+      await onSendSnapshotToChat(dataUrl, `${stem}-visual-qa-6view.png`);
+    }
+    if (onPrefillPrompt) {
+      onPrefillPrompt(prompt);
+    }
+    setSentVisualQa(true);
+    window.setTimeout(() => setSentVisualQa(false), 1800);
   };
 
   const handleToggleRecording = () => {
@@ -1837,6 +1939,7 @@ export function GameModelViewer({
         height: stats.height,
         depth: stats.depth,
         textures: textureDims,
+        qaReport,
       })
     : null;
 
@@ -1889,6 +1992,54 @@ export function GameModelViewer({
             <span className="px-1.5 py-0.5 rounded bg-black/72 border border-white/12 font-mono text-[10px] text-zinc-400 tabular-nums">
               {formatDim(stats.width)}×{formatDim(stats.height)}×{formatDim(stats.depth)}m
             </span>
+            {qaReport && qaReport.color0Warnings.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setAuditOpen(true)}
+                title={qaReport.color0Warnings[0].reason}
+                className="pointer-events-auto px-1.5 py-0.5 rounded bg-rose-950/85 border border-rose-400/55 font-mono text-[9.5px] text-rose-200 cursor-pointer"
+              >
+                COLOR_0 ({qaReport.color0Warnings.length})
+              </button>
+            )}
+            {qaReport && (qaReport.skinning.status === 'fail' || qaReport.skinning.status === 'warn') && (
+              <button
+                type="button"
+                onClick={() => setAuditOpen(true)}
+                title="Skinning QA issue detected — click to inspect"
+                className="pointer-events-auto px-1.5 py-0.5 rounded bg-amber-950/85 border border-amber-400/55 font-mono text-[9.5px] text-amber-200 cursor-pointer"
+              >
+                Rig {qaReport.skinning.status === 'fail' ? '!' : '⚠'}
+              </button>
+            )}
+            {qaReport && qaReport.missingUvs.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setAuditOpen(true)}
+                title="Missing UVMap detected — click to inspect"
+                className="pointer-events-auto px-1.5 py-0.5 rounded bg-amber-950/85 border border-amber-400/55 font-mono text-[9.5px] text-amber-200 cursor-pointer"
+              >
+                No UV ({qaReport.missingUvs.length})
+              </button>
+            )}
+            {qaReport && qaReport.magentaTextures.some((t) => t.flagged) && (
+              <button
+                type="button"
+                onClick={() => setAuditOpen(true)}
+                title="Missing-texture magenta pixels detected"
+                className="pointer-events-auto px-1.5 py-0.5 rounded bg-fuchsia-950/85 border border-fuchsia-400/55 font-mono text-[9.5px] text-fuchsia-200 cursor-pointer"
+              >
+                Pink Tex
+              </button>
+            )}
+            {qaReport && qaReport.aoUv2CopiedCount > 0 && (
+              <span
+                title="Auto-copied uv -> uv2 for Three.js r128 aoMap parity"
+                className="px-1.5 py-0.5 rounded bg-sky-950/80 border border-sky-400/40 font-mono text-[9.5px] text-sky-200"
+              >
+                uv2+{qaReport.aoUv2CopiedCount}
+              </span>
+            )}
           </div>
         )}
 
@@ -2078,6 +2229,36 @@ export function GameModelViewer({
           >
             VNorms
           </button>
+          <button
+            type="button"
+            data-testid="game-model-frontside-toggle"
+            onClick={() => setEnforceFrontSide((f) => !f)}
+            aria-pressed={enforceFrontSide}
+            title="Enforce THREE.FrontSide culling to catch inverted normals on caps/hats"
+            className={`h-6 px-1.5 rounded-md border font-mono text-[10px] transition-colors cursor-pointer ${
+              enforceFrontSide
+                ? 'border-rose-400/55 bg-rose-500/20 text-rose-100'
+                : 'border-white/10 bg-white/[0.03] text-zinc-400 hover:text-white'
+            }`}
+          >
+            Front
+          </button>
+          {qaReport && qaReport.colliderMeshNames.length > 0 && (
+            <button
+              type="button"
+              data-testid="game-model-colliders-toggle"
+              onClick={() => setShowColliders((c) => !c)}
+              aria-pressed={showColliders}
+              title={`Toggle COL_* collider wireframe overlay (${qaReport.colliderMeshNames.length} found)`}
+              className={`h-6 px-1.5 rounded-md border font-mono text-[10px] transition-colors cursor-pointer ${
+                showColliders
+                  ? 'border-amber-400/60 bg-amber-500/20 text-amber-100'
+                  : 'border-white/10 bg-white/[0.03] text-zinc-400 hover:text-white'
+              }`}
+            >
+              COL ({qaReport.colliderMeshNames.length})
+            </button>
+          )}
           <button
             type="button"
             data-testid="game-model-scale-ref-toggle"
@@ -2356,6 +2537,27 @@ export function GameModelViewer({
               </>
             )}
           </button>
+          {(onSendSnapshotToChat || onPrefillPrompt) && qaReport && (
+            <button
+              type="button"
+              data-testid="game-model-run-visual-qa"
+              onClick={() => void handleRunVisualQa()}
+              title="Capture 6-view sheet and prefill a structured GLB QA critique prompt"
+              className="h-6 px-2 rounded-md border border-amber-400/40 bg-amber-500/14 hover:bg-amber-500/24 font-mono text-[10px] text-amber-100 hover:text-white inline-flex items-center gap-1 transition-colors cursor-pointer"
+            >
+              {sentVisualQa ? (
+                <>
+                  <Check className="w-2.5 h-2.5" />
+                  <span>QA Sent</span>
+                </>
+              ) : (
+                <>
+                  <ShieldCheck className="w-2.5 h-2.5" />
+                  <span>Visual QA</span>
+                </>
+              )}
+            </button>
+          )}
           {onSendSnapshotToChat && (
             <button
               type="button"
@@ -2706,7 +2908,7 @@ export function GameModelViewer({
               data-testid="game-model-audit-fix"
               onClick={() =>
                 onPrefillPrompt(
-                  buildOptimizationPrompt(filename, rawSource || filename, audit)
+                  buildOptimizationPrompt(filename, rawSource || filename, audit, qaReport)
                 )
               }
               className="w-full h-7 rounded-md border border-emerald-400/40 bg-emerald-500/15 hover:bg-emerald-500/25 font-mono text-[10.5px] text-emerald-100 inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
@@ -2761,6 +2963,19 @@ export function GameModelViewer({
             >
               +1f
             </button>
+            {qaReport && qaReport.loopClosure[activeClipIdx] && (
+              <span
+                data-testid="game-model-loop-badge"
+                title={`Loop delta: pos ${qaReport.loopClosure[activeClipIdx].maxPositionError}m, rot ${qaReport.loopClosure[activeClipIdx].maxRotationErrorRad}rad`}
+                className={`px-1.5 py-0.5 rounded border font-mono text-[9px] shrink-0 ${
+                  qaReport.loopClosure[activeClipIdx].closed
+                    ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200'
+                    : 'border-amber-400/50 bg-amber-500/18 text-amber-200'
+                }`}
+              >
+                {qaReport.loopClosure[activeClipIdx].closed ? 'Loop OK' : 'Loop Δ'}
+              </span>
+            )}
             <select
               value={activeClipIdx}
               onChange={(e) => setActiveClipIdx(Number(e.target.value))}
