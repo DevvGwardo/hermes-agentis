@@ -484,6 +484,9 @@ fn build_entry_row(_state: &AppState, theme: &VoxcellTheme, id: &str, entry: &Te
             text(entry.text.clone())
                 .font(TextStyle::new(13.5, 400.0).lh(20.0))
                 .color(theme.text)
+                // Chat replies wrap at the bubble width; unbroken paths/URLs
+                // break only when a single word would overflow the line.
+                .wrap_anywhere()
                 .selectable(true),
         )
 }

@@ -336,6 +336,10 @@ pub fn render_sidebar(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppSt
                 .w_full()
                 .items_center()
                 .justify_between()
+                // Long status labels ("Approval needed") wrap onto their own
+                // line instead of spilling past the card and sidebar edge.
+                .flex_wrap()
+                .gap(2.0)
                 .child(
                     text("Hermes Agent")
                         .font(TextStyle::new(13.0, 600.0).lh(17.0))

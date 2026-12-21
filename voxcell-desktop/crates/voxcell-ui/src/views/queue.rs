@@ -246,7 +246,9 @@ fn gateway_card(state: &AppState, theme: &VoxcellTheme, k: &Kit) -> El {
         .child(
             text(format!("Capabilities: {}", chips.join(" · ")))
                 .font(theme.mono_sm)
-                .color(theme.text_muted),
+                .color(theme.text_muted)
+                // Wrap instead of clipping at the card edge on narrower windows.
+                .wrap_anywhere(),
         )
 }
 

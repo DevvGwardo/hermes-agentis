@@ -243,7 +243,11 @@ fn main() {
     };
 
     let spec = AppSpec {
-        min_size: Some((720.0, 520.0)),
+        // Smallest window the layouts hold at: 1024x720 (the spec's smallest
+        // desktop size) keeps every view unclipped. Compact layouts below
+        // this are still to do; 720x520 clipped the top bar, Home stage,
+        // Queue columns and Canvas toolbar.
+        min_size: Some((1024.0, 720.0)),
         scenes: &[
             ("idle", scene_idle),
             ("working", scene_working),
