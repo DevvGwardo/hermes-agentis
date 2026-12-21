@@ -1,6 +1,6 @@
 {
   "extends": ["./node_modules/@interfere/landmines/configs/recommended.json"],
-  "ignorePatterns": ["dist/**", "node_modules/**"],
+  "ignorePatterns": ["dist/**", "node_modules/**", "third_party/**"],
   "rules": {
     "landmines-style/no-comments": "off",
     "landmines-types/no-explicit-return-types": "off"
