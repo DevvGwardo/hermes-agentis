@@ -786,42 +786,57 @@ export function buildPortraitSourceFromRgba(
       const ink = alpha * (1 - rgbBright * 0.85);
       inkMask[idx] = ink;
 
+      // Rim-light band around the transparent silhouette: 3px on the axes plus the
+      // upper diagonals so the black hair mass keeps a readable dotted outline on
+      // dark or photo backdrops (wider band = stronger Braille contour, not a hairline).
       const nearOut =
         (x > 0 && outside[idx - 1]) ||
         (x + 1 < width && outside[idx + 1]) ||
         (y > 0 && outside[idx - width]) ||
         (y + 1 < height && outside[idx + width]) ||
         (x > 1 && outside[idx - 2]) ||
-        (x + 2 < width && outside[idx + 2]);
+        (x + 2 < width && outside[idx + 2]) ||
+        (y > 1 && outside[idx - width * 2]) ||
+        (y + 2 < height && outside[idx + width * 2]) ||
+        (x > 2 && y > 2 && outside[idx - width * 2 - 2]) ||
+        (x + 2 < width && y > 2 && outside[idx - width * 2 + 2]) ||
+        (x > 2 && y + 2 < height && outside[idx + width * 2 - 2]) ||
+        (x + 2 < width && y + 2 < height && outside[idx + width * 2 + 2]);
 
       if (ink > 0.35) {
-        const crownSheen = Math.exp(-(((uy - 0.14) * 5.0) ** 2)) * 0.16;
+        // Hair mass: dots only where sheen/strands catch light, plus the rim
+        // outline. Lift the sheen so the hair reads as sculpted volume rather
+        // than an empty black silhouette.
+        const crownSheen = Math.exp(-(((uy - 0.14) * 5.0) ** 2)) * 0.19;
         const strandWave =
           ux > 0.44 && ux < 0.86 && uy > 0.24 && uy < 0.90
-            ? Math.max(0, Math.sin((ux - uy * 0.22) * 34)) * 0.135 * (1 - smoothstep(0.76, 0.94, uy))
+            ? Math.max(0, Math.sin((ux - uy * 0.22) * 34)) * 0.165 * (1 - smoothstep(0.76, 0.94, uy))
             : 0;
         const curlSheen =
           uy > 0.54
-            ? (Math.exp(-(((ux - 0.72) * 4.2) ** 2)) * 0.12 +
-                Math.exp(-(((ux - 0.16) * 5.2) ** 2)) * 0.11)
+            ? (Math.exp(-(((ux - 0.72) * 4.2) ** 2)) * 0.15 +
+                Math.exp(-(((ux - 0.16) * 5.2) ** 2)) * 0.14)
             : 0;
-        const rimGlow = nearOut ? 0.52 : 0;
-        baseLum[idx] = clamp01((0.055 + crownSheen + strandWave + curlSheen + rimGlow) * bottomFade);
+        const rimGlow = nearOut ? 0.56 : 0;
+        baseLum[idx] = clamp01((0.075 + crownSheen + strandWave + curlSheen + rimGlow) * bottomFade);
       } else {
         const isHeadbandOrShine = uy < 0.36;
         if (isHeadbandOrShine) {
           const bandSheen = 0.85 + Math.exp(-(((ux - 0.52) * 4.0) ** 2)) * 0.12;
           baseLum[idx] = clamp01(bandSheen * bottomFade);
         } else {
+          // Face mid-tones lifted (base 0.72, softer cheek/bang/chin falloff) so
+          // the whole face fills with dots and the ink features (lashes, eyes,
+          // mouth) read as crisp negative space instead of the face fading out.
           const isEyeZone = ux > 0.16 && ux < 0.45 && uy > 0.39 && uy < 0.475;
-          const cheekSpec = Math.exp(-(((ux - 0.24) * 7.2) ** 2 + ((uy - 0.535) * 7.8) ** 2)) * 0.12;
-          const noseBridgeSpec = Math.exp(-(((ux - 0.21) * 15.0) ** 2 + ((uy - 0.495) * 8.5) ** 2)) * 0.14;
-          const cheekShadow = smoothstep(0.285, 0.50, ux) * 0.36;
-          const bangShadow = (1 - smoothstep(0.35, 0.39, uy)) * 0.16;
-          const chinNeckShadow = smoothstep(0.62, 0.87, uy) * 0.24;
-          const eyeBoost = isEyeZone ? 0.15 : 0;
-          const faceLum = 0.62 + cheekSpec + noseBridgeSpec + eyeBoost - cheekShadow - bangShadow - chinNeckShadow;
-          baseLum[idx] = clamp01(Math.min(0.86, faceLum) * (1 - ink * 0.94) * bottomFade);
+          const cheekSpec = Math.exp(-(((ux - 0.24) * 7.2) ** 2 + ((uy - 0.535) * 7.8) ** 2)) * 0.10;
+          const noseBridgeSpec = Math.exp(-(((ux - 0.21) * 15.0) ** 2 + ((uy - 0.495) * 8.5) ** 2)) * 0.12;
+          const cheekShadow = smoothstep(0.30, 0.52, ux) * 0.20;
+          const bangShadow = (1 - smoothstep(0.35, 0.39, uy)) * 0.09;
+          const chinNeckShadow = smoothstep(0.62, 0.87, uy) * 0.15;
+          const eyeBoost = isEyeZone ? 0.12 : 0;
+          const faceLum = 0.72 + cheekSpec + noseBridgeSpec + eyeBoost - cheekShadow - bangShadow - chinNeckShadow;
+          baseLum[idx] = clamp01(Math.min(0.92, faceLum) * (1 - ink * 0.94) * bottomFade);
         }
       }
     }
