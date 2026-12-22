@@ -1,0 +1,38 @@
+name: Web Gate (Node 22)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    name: npm run gate (Node 22)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        # Repo tracks bun.lock rather than package-lock.json, so use npm install
+        # instead of npm ci (and omit cache: npm which requires a lockfile).
+        run: npm install --no-audit --no-fund
+
+      - name: Run gate (tsc + oxlint + tests + vite build)
+        run: npm run gate
