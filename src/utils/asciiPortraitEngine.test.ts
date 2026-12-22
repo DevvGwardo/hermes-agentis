@@ -132,6 +132,47 @@ test('buildPortraitSourceFromRgba isolates exterior space from enclosed interior
   );
 });
 
+test('buildPortraitSourceFromRgba lifts face mid-tones and rims dark hair silhouettes for legible halftone', () => {
+  const size = 64;
+  const rgba = new Uint8ClampedArray(size * size * 4);
+  // Opaque black-ink hair mass (cols 6..22) joined to a white face (cols 22..58), rows 10..54.
+  for (let y = 10; y < 54; y++) {
+    for (let x = 6; x < 22; x++) {
+      const i = (y * size + x) * 4;
+      rgba[i + 3] = 255; // opaque black ink [0,0,0,255]
+    }
+    for (let x = 22; x < 58; x++) {
+      const i = (y * size + x) * 4;
+      rgba[i] = 255;
+      rgba[i + 1] = 255;
+      rgba[i + 2] = 255;
+      rgba[i + 3] = 255; // opaque white face
+    }
+  }
+  // Opaque black ink lash/eye bar inside the eye band (cols 26..30, rows 26..28).
+  for (let y = 26; y <= 28; y++) {
+    for (let x = 26; x <= 30; x++) {
+      const i = (y * size + x) * 4;
+      rgba[i] = 0;
+      rgba[i + 1] = 0;
+      rgba[i + 2] = 0;
+      rgba[i + 3] = 255;
+    }
+  }
+
+  const field = buildPortraitSourceFromRgba(rgba, size, size);
+  const at = (x: number, y: number) => field.baseLum[y * size + x];
+
+  // Face mid-tone on the shadowed far cheek stays bright after the lift (was ~0.26 before).
+  assert.ok(at(54, 30) > 0.42, `far cheek mid-tone should stay bright, got ${at(54, 30)}`);
+  // Hair silhouette carries a rim-light band along the outer edge, while the hair interior stays dark ink.
+  assert.ok(at(7, 30) > 0.4, `hair rim band should be lit, got ${at(7, 30)}`);
+  assert.ok(at(14, 30) < 0.12, `hair interior should stay dark ink, got ${at(14, 30)}`);
+  // Ink features (eye/lash bar) carve crisp negative space inside the bright face.
+  assert.ok(at(28, 27) < 0.16, `ink bar should stay dark inside the face, got ${at(28, 27)}`);
+  assert.ok(at(28, 21) > 0.42, `face above the ink bar stays bright, got ${at(28, 21)}`);
+});
+
 test('createPortraitAnimator smoothly interpolates visemes, blinks, head turns, lookTarget, and hair follow-through', () => {
   const anim = createPortraitAnimator();
   const m1 = anim.step(

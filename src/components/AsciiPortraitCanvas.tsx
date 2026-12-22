@@ -322,9 +322,12 @@ export function AsciiPortraitCanvas({
     let cellH = height / rows;
     let dotW = cellW / 2;
     let dotH = cellH / 4;
+    // Stage portrait uses a bolder dot weight (0.45 vs 0.41) so the halftone
+    // stays legible on photo backdrops at the hero size.
+    const stageDotFactor = 0.45;
     let dotRadius = isThumb
       ? 0.40
-      : Math.min(dotW, dotH) * (isStage ? 0.41 : isSidebar || isCompact ? 0.42 : 0.41);
+      : Math.min(dotW, dotH) * (isStage ? stageDotFactor : isSidebar || isCompact ? 0.42 : 0.41);
 
     const syncStageSurface = () => {
       if (!isStage) return;
@@ -342,7 +345,7 @@ export function AsciiPortraitCanvas({
       cellH = height / rows;
       dotW = cellW / 2;
       dotH = cellH / 4;
-      dotRadius = Math.min(dotW, dotH) * 0.41;
+      dotRadius = Math.min(dotW, dotH) * stageDotFactor;
     };
 
     const resizeObserver =
@@ -679,7 +682,7 @@ export function AsciiPortraitCanvas({
               : isCompact
               ? 'w-[116px] h-[106px] block'
               : isStage
-              ? 'block w-[clamp(164px,min(44vw,29dvh),480px)] sm:w-[clamp(204px,min(38vw,33dvh),500px)] aspect-[12/11]'
+              ? 'block w-[clamp(180px,min(52vw,36dvh),480px)] sm:w-[clamp(232px,min(44vw,40dvh),460px)] aspect-[12/11]'
               : 'w-[216px] h-[198px] block'
           }
         />
