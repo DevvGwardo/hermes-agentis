@@ -6,8 +6,8 @@
 
 use crate::portrait::{clamp01, smoothstep};
 use crate::raster::{
-    BAYER_8X8, BrailleFrameGrid, DotGeometry, TonalTier, grid_to_tonal_dots, mix_rgb,
-    parse_hex_rgb, rasterize_tonal_dots_rgba, HORIZON_TIER_THRESHOLDS,
+    BrailleFrameGrid, DotGeometry, FIELD_DITHER_THRESH, HORIZON_TIER_THRESHOLDS, TonalTier,
+    grid_to_tonal_dots, mix_rgb, parse_hex_rgb, rasterize_tonal_dots_rgba,
 };
 use voxcell_core::{DotProfile, HorizonMode};
 
@@ -463,19 +463,23 @@ pub fn sample_horizon_grid(
         }
     }
 
-    // Braille packing with peak-weighted cell brightness.
+    // Blue-noise Braille packing with peak-weighted cell brightness (web
+    // `brailleFieldEngine.ts`): 16x16 void-and-cluster thresholds replace the old
+    // 8x8 Bayer matrix, and each lit dot records its own subpixel luminance so
+    // the rasterizers give every dot its own tonal tier.
     let mut cell_bits = vec![0u8; cols * rows];
     let mut cell_lums = vec![0u8; cols * rows];
+    let mut sub_lums = vec![0u8; sub_w * sub_h];
     for r in 0..rows {
         let sy_base = r * 4;
         let r0 = sy_base * sub_w;
         let r1 = r0 + sub_w;
         let r2 = r1 + sub_w;
         let r3 = r2 + sub_w;
-        let b0 = (sy_base & 7) << 3;
-        let b1 = ((sy_base + 1) & 7) << 3;
-        let b2 = ((sy_base + 2) & 7) << 3;
-        let b3 = ((sy_base + 3) & 7) << 3;
+        let b0 = (sy_base & 15) << 4;
+        let b1 = ((sy_base + 1) & 15) << 4;
+        let b2 = ((sy_base + 2) & 15) << 4;
+        let b3 = ((sy_base + 3) & 15) << 4;
         let row_off = r * cols;
         for c in 0..cols {
             let c2 = c * 2;
@@ -489,17 +493,17 @@ pub fn sample_horizon_grid(
             let l31 = sub_lum[r3 + c2 + 1];
             let lum_sum = l00 + l01 + l10 + l11 + l20 + l21 + l30 + l31;
             let max_sub = l00.max(l01).max(l10).max(l11).max(l20).max(l21).max(l30).max(l31);
-            let bx0 = c2 & 7;
-            let bx1 = (c2 + 1) & 7;
+            let bx0 = c2 & 15;
+            let bx1 = (c2 + 1) & 15;
             let mut bits = 0u8;
-            if l00 > 0.11 + BAYER_8X8[b0 + bx0] * 0.72 { bits |= 0x01; }
-            if l01 > 0.11 + BAYER_8X8[b0 + bx1] * 0.72 { bits |= 0x08; }
-            if l10 > 0.11 + BAYER_8X8[b1 + bx0] * 0.72 { bits |= 0x02; }
-            if l11 > 0.11 + BAYER_8X8[b1 + bx1] * 0.72 { bits |= 0x10; }
-            if l20 > 0.11 + BAYER_8X8[b2 + bx0] * 0.72 { bits |= 0x04; }
-            if l21 > 0.11 + BAYER_8X8[b2 + bx1] * 0.72 { bits |= 0x20; }
-            if l30 > 0.11 + BAYER_8X8[b3 + bx0] * 0.72 { bits |= 0x40; }
-            if l31 > 0.11 + BAYER_8X8[b3 + bx1] * 0.72 { bits |= 0x80; }
+            if l00 > FIELD_DITHER_THRESH[b0 + bx0] { bits |= 0x01; sub_lums[r0 + c2] = (l00 * 255.0 + 0.5) as u8; }
+            if l01 > FIELD_DITHER_THRESH[b0 + bx1] { bits |= 0x08; sub_lums[r0 + c2 + 1] = (l01 * 255.0 + 0.5) as u8; }
+            if l10 > FIELD_DITHER_THRESH[b1 + bx0] { bits |= 0x02; sub_lums[r1 + c2] = (l10 * 255.0 + 0.5) as u8; }
+            if l11 > FIELD_DITHER_THRESH[b1 + bx1] { bits |= 0x10; sub_lums[r1 + c2 + 1] = (l11 * 255.0 + 0.5) as u8; }
+            if l20 > FIELD_DITHER_THRESH[b2 + bx0] { bits |= 0x04; sub_lums[r2 + c2] = (l20 * 255.0 + 0.5) as u8; }
+            if l21 > FIELD_DITHER_THRESH[b2 + bx1] { bits |= 0x20; sub_lums[r2 + c2 + 1] = (l21 * 255.0 + 0.5) as u8; }
+            if l30 > FIELD_DITHER_THRESH[b3 + bx0] { bits |= 0x40; sub_lums[r3 + c2] = (l30 * 255.0 + 0.5) as u8; }
+            if l31 > FIELD_DITHER_THRESH[b3 + bx1] { bits |= 0x80; sub_lums[r3 + c2 + 1] = (l31 * 255.0 + 0.5) as u8; }
 
             let cell_intensity = (lum_sum * 0.125) * 0.52 + max_sub * 0.48;
             cell_lums[row_off + c] = (cell_intensity * 255.0 + 0.5).min(255.0) as u8;
@@ -507,7 +511,7 @@ pub fn sample_horizon_grid(
         }
     }
 
-    BrailleFrameGrid { cols, rows, cell_bits, cell_lums, sub_lums: Vec::new() }
+    BrailleFrameGrid { cols, rows, cell_bits, cell_lums, sub_lums }
 }
 
 /// 5-tier horizon palette derived from the voice accent (BrailleHorizonCanvas buckets).

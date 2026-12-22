@@ -1,6 +1,7 @@
 use crate::portrait::{clamp01, evaluate_natural_blink_curve};
 use crate::raster::{
-    BAYER_8X8, BrailleFrameGrid, parse_hex_rgb, rasterize_tonal_grid_rgba, resolve_shape_tone_palette,
+    BrailleFrameGrid, SHAPE_DITHER_THRESH, parse_hex_rgb, rasterize_tonal_grid_rgba,
+    resolve_shape_tone_palette,
 };
 use std::f32::consts::PI;
 use voxcell_core::canvas::CanvasShapeKind;
@@ -1138,18 +1139,22 @@ pub fn render_canvas_dot_rgba(
         }
     }
 
+    // Blue-noise Braille packing (web `brailleShapesEngine.ts`): 16x16 void-and-
+    // cluster thresholds replace the old 8x8 Bayer matrix, and each lit dot
+    // records its own subpixel luminance for per-dot tonal tiers.
     let mut cell_bits = vec![0u8; cols * rows];
     let mut cell_lums = vec![0u8; cols * rows];
+    let mut sub_lums = vec![0u8; sub_w * sub_h];
     for r in 0..rows {
         let sy_base = r * 4;
         let r0 = sy_base * sub_w;
         let r1 = r0 + sub_w;
         let r2 = r1 + sub_w;
         let r3 = r2 + sub_w;
-        let b0 = (sy_base & 7) << 3;
-        let b1 = ((sy_base + 1) & 7) << 3;
-        let b2 = ((sy_base + 2) & 7) << 3;
-        let b3 = ((sy_base + 3) & 7) << 3;
+        let b0 = (sy_base & 15) << 4;
+        let b1 = ((sy_base + 1) & 15) << 4;
+        let b2 = ((sy_base + 2) & 15) << 4;
+        let b3 = ((sy_base + 3) & 15) << 4;
         let row_off = r * cols;
 
         for c in 0..cols {
@@ -1166,17 +1171,17 @@ pub fn render_canvas_dot_rgba(
             if lum_sum <= 0.12 {
                 continue;
             }
-            let bx0 = c2 & 7;
-            let bx1 = (c2 + 1) & 7;
+            let bx0 = c2 & 15;
+            let bx1 = (c2 + 1) & 15;
             let mut bits = 0u8;
-            if l00 > 0.14 + BAYER_8X8[b0 + bx0] * 0.68 { bits |= 0x01; }
-            if l01 > 0.14 + BAYER_8X8[b0 + bx1] * 0.68 { bits |= 0x08; }
-            if l10 > 0.14 + BAYER_8X8[b1 + bx0] * 0.68 { bits |= 0x02; }
-            if l11 > 0.14 + BAYER_8X8[b1 + bx1] * 0.68 { bits |= 0x10; }
-            if l20 > 0.14 + BAYER_8X8[b2 + bx0] * 0.68 { bits |= 0x04; }
-            if l21 > 0.14 + BAYER_8X8[b2 + bx1] * 0.68 { bits |= 0x20; }
-            if l30 > 0.14 + BAYER_8X8[b3 + bx0] * 0.68 { bits |= 0x40; }
-            if l31 > 0.14 + BAYER_8X8[b3 + bx1] * 0.68 { bits |= 0x80; }
+            if l00 > SHAPE_DITHER_THRESH[b0 + bx0] { bits |= 0x01; sub_lums[r0 + c2] = (l00 * 255.0 + 0.5) as u8; }
+            if l01 > SHAPE_DITHER_THRESH[b0 + bx1] { bits |= 0x08; sub_lums[r0 + c2 + 1] = (l01 * 255.0 + 0.5) as u8; }
+            if l10 > SHAPE_DITHER_THRESH[b1 + bx0] { bits |= 0x02; sub_lums[r1 + c2] = (l10 * 255.0 + 0.5) as u8; }
+            if l11 > SHAPE_DITHER_THRESH[b1 + bx1] { bits |= 0x10; sub_lums[r1 + c2 + 1] = (l11 * 255.0 + 0.5) as u8; }
+            if l20 > SHAPE_DITHER_THRESH[b2 + bx0] { bits |= 0x04; sub_lums[r2 + c2] = (l20 * 255.0 + 0.5) as u8; }
+            if l21 > SHAPE_DITHER_THRESH[b2 + bx1] { bits |= 0x20; sub_lums[r2 + c2 + 1] = (l21 * 255.0 + 0.5) as u8; }
+            if l30 > SHAPE_DITHER_THRESH[b3 + bx0] { bits |= 0x40; sub_lums[r3 + c2] = (l30 * 255.0 + 0.5) as u8; }
+            if l31 > SHAPE_DITHER_THRESH[b3 + bx1] { bits |= 0x80; sub_lums[r3 + c2 + 1] = (l31 * 255.0 + 0.5) as u8; }
             cell_lums[row_off + c] = (lum_sum * 31.875 + 0.5).clamp(0.0, 255.0) as u8;
             cell_bits[row_off + c] = bits;
         }
@@ -1192,7 +1197,7 @@ pub fn render_canvas_dot_rgba(
         rows,
         cell_bits,
         cell_lums,
-        sub_lums: Vec::new(),
+        sub_lums,
     };
     rasterize_tonal_grid_rgba(pixel_w, pixel_h, &grid, &palette, dot_profile, bloom)
 }

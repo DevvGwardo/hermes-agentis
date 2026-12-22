@@ -1168,4 +1168,48 @@ mod ts_parity {
         let tiers: std::collections::BTreeSet<usize> = dots.iter().map(|d| d.tier).collect();
         assert!(tiers.len() >= 2, "per-dot tiers vary: {tiers:?}");
     }
+
+    #[test]
+    fn blue_noise_horizon_grid_records_per_dot_luminance_and_tables_match_web_ranges() {
+        // Horizon grid: 16x16 blue-noise dither + per-subpixel luminance for every set bit.
+        let grid = sample_horizon_grid(60, 12, 0.7, &horizon_motion(0.6, 0.2, -0.1, [0.5; 12]), HorizonMode::Silk);
+        let sub_w = grid.cols * 2;
+        assert_eq!(grid.sub_lums.len(), sub_w * grid.rows * 4, "horizon records a subpixel luma buffer");
+        let mut set_bits = 0usize;
+        let mut lit_subs = 0usize;
+        for i in 0..grid.cell_bits.len() {
+            let b = grid.cell_bits[i];
+            let r = i / grid.cols;
+            let c = i % grid.cols;
+            for &(mask, px, py) in &SUBPIXEL_BITS {
+                if b & mask != 0 {
+                    set_bits += 1;
+                    if grid.sub_lums[(r * 4 + py) * sub_w + c * 2 + px] > 0 {
+                        lit_subs += 1;
+                    }
+                }
+            }
+        }
+        assert!(set_bits > 0, "horizon renders dots");
+        assert_eq!(lit_subs, set_bits, "every set dot carries its own luminance");
+
+        // Same field is deterministic (zero dot-boiling between identical frames).
+        let again = sample_horizon_grid(60, 12, 0.7, &horizon_motion(0.6, 0.2, -0.1, [0.5; 12]), HorizonMode::Silk);
+        assert_eq!(grid.cell_bits, again.cell_bits);
+        assert_eq!(grid.sub_lums, again.sub_lums);
+
+        // Dither tables stay inside the web engine ranges: horizon [0.11, 0.83), shapes [0.13, 0.82).
+        assert!(FIELD_DITHER_THRESH.iter().all(|&v| (0.11..0.83).contains(&v)));
+        assert!(SHAPE_DITHER_THRESH.iter().all(|&v| (0.13..0.85).contains(&v)));
+        assert!(SHAPE_DITHER_THRESH.iter().any(|&v| v > 0.80), "shape table reaches its highlight band");
+
+        // Shape raster path still renders non-empty tonal dots for every shape kind.
+        for &kind in voxcell_core::canvas::CanvasShapeKind::all() {
+            let rgba = render_canvas_dot_rgba(
+                96, 96, 40, 20, kind, 1.1, ExpressionMood::Happy, MouthViseme::Smile,
+                0.4, false, false, false, None, DotProfile::Balanced, 0.6,
+            );
+            assert!(rgba.chunks_exact(4).any(|px| px[3] > 0), "{kind:?} renders dots");
+        }
+    }
 }

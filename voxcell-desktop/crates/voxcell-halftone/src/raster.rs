@@ -78,6 +78,30 @@ pub const BLUE_NOISE_16X16_THRESH: [f32; 256] = {
     out
 };
 
+/// Horizon-field dither thresholds in [0.11, 0.83): web `brailleFieldEngine.ts`
+/// FIELD_DITHER_THRESH over the 16x16 blue-noise ranks.
+pub const FIELD_DITHER_THRESH: [f32; 256] = {
+    let mut out = [0.0_f32; 256];
+    let mut i = 0;
+    while i < 256 {
+        out[i] = 0.11 + ((BLUE_NOISE_16X16_RANKS[i] as f32 + 0.5) / 256.0) * 0.72;
+        i += 1;
+    }
+    out
+};
+
+/// Shape-dot dither thresholds in [0.13, 0.82): web `brailleShapesEngine.ts`
+/// BAYER_THRESH, built from the 16x16 blue-noise ranks on the web side.
+pub const SHAPE_DITHER_THRESH: [f32; 256] = {
+    let mut out = [0.0_f32; 256];
+    let mut i = 0;
+    while i < 256 {
+        out[i] = 0.13 + ((BLUE_NOISE_16X16_RANKS[i] as f32 + 0.5) / 256.0) * 0.69;
+        i += 1;
+    }
+    out
+};
+
 /// Pulls a blue-noise threshold gently toward 0.50 on sharp high-contrast
 /// contours (eyes, lashes, teeth, mouth) while smooth skin gradients stay pure
 /// blue-noise (`resolveEdgeAwareThreshold` in `brailleCanvasRaster.ts`).
