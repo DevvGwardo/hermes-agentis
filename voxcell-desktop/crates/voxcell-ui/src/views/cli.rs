@@ -33,9 +33,9 @@ pub const CLI_QUICK_COMMANDS: &[(&str, &str)] = &[
 /// JetBrains Mono terminal face. Monospace glyphs give tabular-nums alignment
 /// for progress/latency columns; the named family falls back through the
 /// platform monospace stack when JetBrains Mono is not installed.
-fn cli_mono(size: f32, weight: f32, lh: f32) -> TextStyle {
-    TextStyle::new(size, weight)
-        .lh(lh)
+fn cli_mono(theme: &VoxcellTheme, size: f32, weight: f32, lh: f32) -> TextStyle {
+    TextStyle::new(size * theme.font_scale, weight)
+        .lh(lh * theme.font_scale)
         .family(Family::Named("JetBrains Mono, Cascadia Mono, Consolas, Iosevka"))
 }
 
@@ -254,10 +254,12 @@ pub fn render_cli(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppState>
                     .justify_between()
                     .items_center()
                     .gap(12.0)
+                    .role("button")
+                    .label(format!("Run {cmd}: {summary}"))
                     .padding(6.0)
-                    .radius(6.0)
+                    .radius(theme.radius_control.min(8.0))
                     .on_press(move |s: &mut AppState| s.cli_submit_line(cmd))
-                    .child(text(cmd).font(cli_mono(12.0, 600.0, 17.0)).color(theme.accent))
+                    .child(text(cmd).font(cli_mono(theme, 12.0, 600.0, 17.0)).color(theme.accent))
                     .child(
                         text(summary)
                             .font(theme.mono_sm)
@@ -283,7 +285,7 @@ pub fn render_cli(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppState>
             .w_full()
             .gap(4.0)
             .padding(8.0)
-            .radius(8.0)
+            .radius(theme.radius_control)
             .fill(if is_command {
                 theme.card_fill
             } else {
@@ -299,7 +301,7 @@ pub fn render_cli(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppState>
             .gap(8.0)
             .child(
                 text(header_label)
-                    .font(cli_mono(12.0, 600.0, 17.0))
+                    .font(cli_mono(theme, 12.0, 600.0, 17.0))
                     .color(if is_command { theme.accent } else { theme.text_muted }),
             )
             .child(
@@ -316,7 +318,9 @@ pub fn render_cli(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppState>
                                 }
                             })
                             .build(k)
-                            .key(format!("{}-toggle", block.id)),
+                            .key(format!("{}-toggle", block.id))
+                            .checked(!collapsed)
+                            .label(if collapsed { "Show command output" } else { "Hide command output" }),
                     )
                     .child(
                         Button::new("Copy")
@@ -340,7 +344,7 @@ pub fn render_cli(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppState>
                         // Long status/config lines wrap inside the block on
                         // narrower windows instead of clipping at the card edge.
                         .wrap_anywhere()
-                        .font(cli_mono(12.5, 400.0, 18.0))
+                        .font(cli_mono(theme, 12.5, 400.0, 18.0))
                         .color(if is_command {
                             line_color(line, theme)
                         } else {
@@ -367,7 +371,7 @@ pub fn render_cli(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppState>
                 )
                 .child(
                     text("HERMES · Routing through active lane...")
-                        .font(cli_mono(11.5, 500.0, 16.0))
+                        .font(cli_mono(theme, 11.5, 500.0, 16.0))
                         .color(theme.amber),
                 ),
         );
@@ -378,7 +382,7 @@ pub fn render_cli(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppState>
         .grow(1.0)
         .min_h(0.0)
         .w_full()
-        .radius(10.0)
+        .radius(theme.radius_card)
         .fill(theme.bg.alpha(0.78))
         .border(1.0, theme.border)
         .scroll(ScrollSpec { stick_bottom: true })
@@ -410,7 +414,7 @@ pub fn render_cli(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppState>
     let mut popup = col()
         .key("cli-autocomplete-popup")
         .w_full()
-        .radius(10.0)
+        .radius(theme.radius_card)
         .fill(theme.glass_fill)
         .border(1.0, theme.border_strong);
     if popup_open {
@@ -424,12 +428,12 @@ pub fn render_cli(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppState>
                 .border(1.0, theme.border)
                 .child(
                     text(format!("Hermes Commands · {}", suggestions.len()))
-                        .font(cli_mono(10.5, 600.0, 15.0))
+                        .font(cli_mono(theme, 10.5, 600.0, 15.0))
                         .color(theme.text_muted),
                 )
                 .child(
                     text("↑↓ navigate · Enter select · Esc close")
-                        .font(cli_mono(10.0, 400.0, 14.0))
+                        .font(cli_mono(theme, 10.0, 400.0, 14.0))
                         .color(theme.text_faint),
                 ),
         );
@@ -449,8 +453,10 @@ pub fn render_cli(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppState>
                     .key(format!("cli-suggestion-{i}"))
                     .w_full()
                     .gap(2.0)
+                    .role("option")
+                    .checked(is_sel)
                     .padding(7.0)
-                    .radius(6.0)
+                    .radius(theme.radius_control.min(8.0))
                     .fill(if is_sel {
                         theme.accent.alpha(0.14)
                     } else {
@@ -466,7 +472,7 @@ pub fn render_cli(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppState>
                     })
                     .child(
                         text(item.label.clone())
-                            .font(cli_mono(12.0, 600.0, 17.0))
+                            .font(cli_mono(theme, 12.0, 600.0, 17.0))
                             .color(theme.text),
                     )
                     .child(
@@ -485,11 +491,11 @@ pub fn render_cli(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppState>
         .w_full()
         .padding(8.0)
         .gap(8.0)
-        .radius(8.0)
+        .radius(theme.radius_control)
         .fill(theme.card_fill)
         .border(1.0, theme.border_strong)
         .items_center()
-        .child(text("$").font(cli_mono(13.0, 700.0, 18.0)).color(theme.accent))
+        .child(text("$").font(cli_mono(theme, 13.0, 700.0, 18.0)).color(theme.accent))
         .child(
             el().key("cli-input-wrap").grow(1.0).min_w(0.0).child(
                 TextInput::new(&state.cli_edit)
@@ -497,7 +503,7 @@ pub fn render_cli(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppState>
                     .label("CLI command")
                     .plain()
                     .width(None)
-                    .text_style(cli_mono(12.5, 400.0, 18.0))
+                    .text_style(cli_mono(theme, 12.5, 400.0, 18.0))
                     .on_edit(|s: &mut AppState| &mut s.cli_edit)
                     .on_change(|s: &mut AppState, _tx: &mut Tx| {
                         s.cli_suggestion_selected = 0;

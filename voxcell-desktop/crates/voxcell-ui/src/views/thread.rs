@@ -264,6 +264,9 @@ fn build_trace_row(
     let trace_id = id.to_string();
     let header = row()
         .key(format!("{id}-header"))
+        .role("button")
+        .checked(!collapsed)
+        .label(format!("{} ({} steps), {}", if is_live { "Live activity" } else { "Activity" }, items.len(), if collapsed { "collapsed" } else { "expanded" }))
         .w_full()
         .gap(8.0)
         .items_center()
@@ -276,7 +279,7 @@ fn build_trace_row(
         )
         .child(
             text(if is_live { "Live activity" } else { "Activity" })
-                .font(TextStyle::new(12.5, 600.0))
+                .font(TextStyle { size: 12.5 * theme.font_scale, weight: 600.0, ..theme.ui })
                 .color(theme.text),
         )
         .child(
@@ -287,7 +290,8 @@ fn build_trace_row(
         .child(
             text(if collapsed { "▸" } else { "▾" })
                 .font(theme.mono_sm)
-                .color(theme.text_faint),
+                .color(theme.text_faint)
+                .a11y_hidden(),
         );
 
     let mut card = col()
@@ -295,7 +299,7 @@ fn build_trace_row(
         .w_full()
         .padding(10.0)
         .gap(6.0)
-        .radius(8.0)
+        .radius(theme.radius_control)
         // Web parity: toggling a trace hides/reveals its steps at once. Without
         // this the removed steps play an exit fade that outlives a headless
         // settle, and `rt.elements()` still lists the exiting step text.
@@ -346,7 +350,7 @@ fn build_trace_row(
                 .items_center()
                 .child(
                     text(tag)
-                        .font(TextStyle::new(10.5, 700.0).mono())
+                        .font(TextStyle::new(10.5 * theme.font_scale, 700.0).mono())
                         .color(if step.is_reasoning {
                             theme.amber
                         } else {
@@ -364,7 +368,7 @@ fn build_trace_row(
                             } else {
                                 step.label.clone()
                             })
-                            .font(TextStyle::new(12.0, 600.0))
+                            .font(TextStyle { size: 12.0 * theme.font_scale, weight: 600.0, ..theme.ui })
                             .color(theme.text)
                             .selectable(true),
                         )
@@ -437,7 +441,7 @@ fn build_entry_row(_state: &AppState, theme: &VoxcellTheme, id: &str, entry: &Te
         .w_full()
         .padding(12.0)
         .gap(6.0)
-        .radius(10.0)
+        .radius(theme.radius_card.min(12.0))
         .fill(fill)
         .border(0.75, border)
         .child(
@@ -451,7 +455,7 @@ fn build_entry_row(_state: &AppState, theme: &VoxcellTheme, id: &str, entry: &Te
                         .items_center()
                         .child(
                             text(role_label)
-                                .font(TextStyle::new(10.5, 700.0).tracking(0.6).mono())
+                                .font(TextStyle::new(10.5 * theme.font_scale, 700.0).tracking(0.6).mono())
                                 .color(if is_err {
                                     theme.rose
                                 } else if is_user {
@@ -482,7 +486,7 @@ fn build_entry_row(_state: &AppState, theme: &VoxcellTheme, id: &str, entry: &Te
         )
         .child(
             text(entry.text.clone())
-                .font(TextStyle::new(13.5, 400.0).lh(20.0))
+                .font(TextStyle::new(13.5 * theme.font_scale, 400.0).lh(20.0 * theme.font_scale))
                 .color(theme.text)
                 // Chat replies wrap at the bubble width; unbroken paths/URLs
                 // break only when a single word would overflow the line.
@@ -567,7 +571,7 @@ fn build_tasks_drawer(state: &AppState, theme: &VoxcellTheme, split: bool) -> El
         .w(TASK_DRAWER_W)
         .padding(12.0)
         .gap(8.0)
-        .radius(10.0)
+        .radius(theme.radius_card)
         .fill(theme.card_fill)
         .border(1.0, theme.border_strong);
     if split {
@@ -583,7 +587,7 @@ fn build_tasks_drawer(state: &AppState, theme: &VoxcellTheme, split: bool) -> El
             .items_center()
             .child(
                 text(format!("Thread Tasks · {}", summary.total_count))
-                    .font(TextStyle::new(13.0, 700.0))
+                    .font(TextStyle { size: 13.0 * theme.font_scale, weight: 700.0, ..theme.ui })
                     .color(theme.text),
             )
             .child(
@@ -634,7 +638,7 @@ fn build_tasks_drawer(state: &AppState, theme: &VoxcellTheme, split: bool) -> El
             .w_full()
             .padding(10.0)
             .gap(4.0)
-            .radius(8.0)
+            .radius(theme.radius_control)
             .fill(theme.bg.alpha(0.62))
             .border(0.75, theme.border)
             .child(
@@ -644,7 +648,7 @@ fn build_tasks_drawer(state: &AppState, theme: &VoxcellTheme, split: bool) -> El
                     .items_center()
                     .child(
                         text(format!("[{}]", disp.label))
-                            .font(TextStyle::new(10.5, 700.0).mono())
+                            .font(TextStyle::new(10.5 * theme.font_scale, 700.0).mono())
                             .color(status_color),
                     )
                     .child(
@@ -655,7 +659,7 @@ fn build_tasks_drawer(state: &AppState, theme: &VoxcellTheme, split: bool) -> El
             )
             .child(
                 text(resolve_task_display_title(task))
-                    .font(TextStyle::new(12.5, 600.0))
+                    .font(TextStyle { size: 12.5 * theme.font_scale, weight: 600.0, ..theme.ui })
                     .color(theme.text)
                     .selectable(true),
             );
@@ -707,7 +711,7 @@ pub fn render_thread(state: &AppState, theme: &VoxcellTheme, cx: &mut Cx<AppStat
         .w_full()
         .gap(8.0)
         .padding(12.0)
-        .radius(10.0)
+        .radius(theme.radius_card)
         .fill(theme.card_fill)
         .border(1.0, theme.border)
         .child(
@@ -804,7 +808,9 @@ pub fn render_thread(state: &AppState, theme: &VoxcellTheme, cx: &mut Cx<AppStat
                                     .on_press(|s: &mut AppState| {
                                         s.thread_tasks_open = !s.thread_tasks_open;
                                     })
-                                    .build(k),
+                                    .build(k)
+                                    .checked(state.thread_tasks_open)
+                                    .label(if state.thread_tasks_open { "Hide thread tasks drawer" } else { "Show thread tasks drawer" }),
                             ),
                         ),
                 ),
@@ -821,7 +827,7 @@ pub fn render_thread(state: &AppState, theme: &VoxcellTheme, cx: &mut Cx<AppStat
             .w_full()
             .gap(6.0)
             .padding(10.0)
-            .radius(8.0)
+            .radius(theme.radius_control)
             .fill(theme.bg.alpha(0.62))
             .border(0.75, theme.amber.alpha(0.28))
             .child(
@@ -835,7 +841,7 @@ pub fn render_thread(state: &AppState, theme: &VoxcellTheme, cx: &mut Cx<AppStat
                             disp.label,
                             resolve_task_display_title(lead)
                         ))
-                        .font(TextStyle::new(12.5, 600.0))
+                        .font(TextStyle { size: 12.5 * theme.font_scale, weight: 600.0, ..theme.ui })
                         .color(theme.text),
                     )
                     .child(
@@ -959,14 +965,14 @@ pub fn render_thread(state: &AppState, theme: &VoxcellTheme, cx: &mut Cx<AppStat
                 .key("thread-empty")
                 .w_full()
                 .padding(24.0)
-                .radius(10.0)
+                .radius(theme.radius_card)
                 .fill(theme.card_fill)
                 .border(0.75, theme.border)
                 .items_center()
                 .gap(6.0)
                 .child(
                     text("Thread ready")
-                        .font(TextStyle::new(14.0, 600.0))
+                        .font(TextStyle { size: 14.0 * theme.font_scale, weight: 600.0, ..theme.ui })
                         .color(theme.text),
                 )
                 .child(
@@ -995,7 +1001,7 @@ pub fn render_thread(state: &AppState, theme: &VoxcellTheme, cx: &mut Cx<AppStat
         .w_full()
         .padding(8.0)
         .gap(8.0)
-        .radius(10.0)
+        .radius(theme.radius_control)
         .fill(theme.card_fill)
         .border(1.0, theme.border_strong)
         .items_center()
