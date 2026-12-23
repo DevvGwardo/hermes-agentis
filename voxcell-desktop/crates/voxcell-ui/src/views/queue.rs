@@ -17,19 +17,19 @@
 //! errors/offline, emerald (`semantic_live`) = live/connected/done telemetry.
 
 use crate::state::{AppState, UiCommand};
-use crate::theme::{FONT_UI, VoxcellTheme};
+use crate::theme::VoxcellTheme;
 use rune::{Color, Cx, El, ScrollSpec, TextStyle, col, edit_access, el, row, text, text_input};
 use rune_kit::{Button, ButtonVariant, ControlSize, Divider, Kit, TextInput};
 use voxcell_core::{ApprovalKind, GatewayTransport};
 use voxcell_hermes::profiles::{HermesProfileMode, HermesProfileSource};
 
-/// Section title weight on the UI font stack (slate-v1 §6.3).
-fn section_font() -> TextStyle {
-    TextStyle::new(13.0, 700.0).family(rune::Family::Named(FONT_UI))
+/// Section title weight on the active UI font stack & scale (slate-v1 §6.3).
+fn section_font(theme: &VoxcellTheme) -> TextStyle {
+    TextStyle { size: 13.0 * theme.font_scale, weight: 700.0, ..theme.ui }
 }
 
-fn card_title_font() -> TextStyle {
-    TextStyle::new(13.0, 600.0).family(rune::Family::Named(FONT_UI))
+fn card_title_font(theme: &VoxcellTheme) -> TextStyle {
+    TextStyle { size: 13.0 * theme.font_scale, weight: 600.0, ..theme.ui }
 }
 
 /// Semantic status pulse dot (live/working/error telemetry only).
@@ -43,7 +43,7 @@ fn section_header(theme: &VoxcellTheme, title: &str, meta: &str) -> El {
         .justify_between()
         .items_center()
         .gap(8.0)
-        .child(text(title.to_string()).font(section_font()).color(theme.text))
+        .child(text(title.to_string()).font(section_font(theme)).color(theme.text))
         .child(text(meta.to_string()).font(theme.mono_sm).color(theme.text_faint))
 }
 
@@ -91,7 +91,9 @@ fn transport_button(
             })
             .control_size(ControlSize::Mini)
             .on_press(move |s: &mut AppState| s.queue_set_transport(mode))
-            .build(k),
+            .build(k)
+            .checked(active)
+            .label(format!("Use {label} transport")),
     )
 }
 
@@ -125,7 +127,7 @@ fn gateway_card(state: &AppState, theme: &VoxcellTheme, k: &Kit) -> El {
                 .child(pulse_dot(status_ink))
                 .child(
                     text("Hermes Agent API Server")
-                        .font(card_title_font())
+                        .font(card_title_font(theme))
                         .color(theme.text),
                 )
                 .child(
@@ -134,15 +136,23 @@ fn gateway_card(state: &AppState, theme: &VoxcellTheme, k: &Kit) -> El {
                         .color(status_ink),
                 ),
         );
-    if !online {
-        if let Some(err) = &state.gateway.last_error {
-            header = header.child(
-                text(err.clone())
-                    .font(theme.mono_sm)
-                    .color(theme.semantic_error.alpha(0.8)),
-            );
-        }
-    }
+    let error_banner = if !online {
+        state.gateway.last_error.as_ref().map(|err| {
+            el().key("queue-gateway-error")
+                .w_full()
+                .padding(8.0)
+                .radius(theme.radius_control)
+                .fill(theme.semantic_error.alpha(0.12))
+                .border(0.75, theme.semantic_error.alpha(0.32))
+                .child(
+                    text(err.clone())
+                        .font(theme.mono_sm)
+                        .color(theme.semantic_error),
+                )
+        })
+    } else {
+        None
+    };
     header = header.child(
         Button::new(if online { "Refresh" } else { "Retry" })
             .variant(ButtonVariant::Neutral)
@@ -180,7 +190,7 @@ fn gateway_card(state: &AppState, theme: &VoxcellTheme, k: &Kit) -> El {
         chips.push("cron");
     }
 
-    col()
+    let mut card = col()
         .key("queue-gateway-card")
         .w_full()
         .padding(12.0)
@@ -188,12 +198,17 @@ fn gateway_card(state: &AppState, theme: &VoxcellTheme, k: &Kit) -> El {
         .radius(theme.radius_card)
         .fill(theme.card_fill)
         .border(1.0, theme.border)
-        .child(header)
-        .child(
+        .child(header);
+    if let Some(banner) = error_banner {
+        card = card.child(banner);
+    }
+    card.child(
             row()
                 .w_full()
                 .gap(12.0)
-                .padding(6.0)
+                .padding(8.0)
+                .radius(theme.radius_control)
+                .fill(theme.bg.alpha(0.28))
                 .border(0.75, theme.border_subtle)
                 .child(telemetry_cell(theme, "Endpoint", &endpoint_display, theme.text))
                 .child(telemetry_cell(theme, "Model", &state.gateway.model, theme.accent_soft))
@@ -337,7 +352,7 @@ fn active_runs_section(state: &AppState, theme: &VoxcellTheme, k: &Kit) -> Optio
                             .gap(2.0)
                             .grow(1.0)
                             .min_w(0.0)
-                            .child(text(title).font(card_title_font()).color(theme.text))
+                            .child(text(title).font(card_title_font(theme)).color(theme.text))
                             .child(
                                 text(format!("run:{run_id} · #{ch_id} · {progress}"))
                                     .font(theme.mono_sm)
@@ -392,7 +407,7 @@ fn active_runs_section(state: &AppState, theme: &VoxcellTheme, k: &Kit) -> Optio
 // ---------------------------------------------------------------------------
 // Underline tab strip (web MorphTabs: runtime / approvals / jobs).
 // ---------------------------------------------------------------------------
-fn tabs_row(state: &AppState, _theme: &VoxcellTheme, k: &Kit) -> El {
+fn tabs_row(state: &AppState, theme: &VoxcellTheme, k: &Kit) -> El {
     let active = state.queue_active_tab().to_string();
     let pending = state.approvals.iter().filter(|a| !a.resolved).count();
     let tabs = [
@@ -404,8 +419,13 @@ fn tabs_row(state: &AppState, _theme: &VoxcellTheme, k: &Kit) -> El {
     for (id, label) in tabs {
         let is_active = active == id;
         let idc = id.to_string();
-        r = r.child(
-            el().key(format!("queue-tab-{id}")).child(
+        let mut tab_el = col()
+            .key(format!("queue-tab-{id}"))
+            .role("tab")
+            .checked(is_active)
+            .gap(2.0)
+            .items_center()
+            .child(
                 Button::new(label)
                     .variant(if is_active {
                         ButtonVariant::Submit
@@ -417,8 +437,17 @@ fn tabs_row(state: &AppState, _theme: &VoxcellTheme, k: &Kit) -> El {
                         s.queue_tab = Some(idc.clone());
                     })
                     .build(k),
-            ),
-        );
+            );
+        if is_active {
+            tab_el = tab_el.child(
+                el().w_full()
+                    .h(2.0)
+                    .radius(1.0)
+                    .fill(theme.accent)
+                    .a11y_hidden(),
+            );
+        }
+        r = r.child(tab_el);
     }
     r
 }
@@ -639,6 +668,14 @@ fn runtime_tab(state: &AppState, theme: &VoxcellTheme, k: &Kit) -> El {
         let tname = ts.name.clone();
         let header = row()
             .key(format!("queue-toolset-{}", ts.name))
+            .role("button")
+            .checked(expanded)
+            .label(format!(
+                "{} toolset, {} tools, {}",
+                ts.name,
+                ts.tools.len(),
+                if expanded { "expanded" } else { "collapsed" }
+            ))
             .w_full()
             .justify_between()
             .items_center()
@@ -652,13 +689,24 @@ fn runtime_tab(state: &AppState, theme: &VoxcellTheme, k: &Kit) -> El {
                     };
             })
             .child(
-                text(ts.name.clone())
-                    .font(theme.mono_sm)
-                    .color(if ts.enabled {
-                        theme.accent_soft
-                    } else {
-                        theme.text_faint
-                    }),
+                row()
+                    .gap(6.0)
+                    .items_center()
+                    .child(
+                        text(if expanded { "▾" } else { "▸" })
+                            .font(theme.mono_sm)
+                            .color(theme.text_faint)
+                            .a11y_hidden(),
+                    )
+                    .child(
+                        text(ts.name.clone())
+                            .font(theme.mono_sm)
+                            .color(if ts.enabled {
+                                theme.accent_soft
+                            } else {
+                                theme.text_faint
+                            }),
+                    ),
             )
             .child(
                 text(format!(
@@ -773,7 +821,7 @@ fn runtime_tab(state: &AppState, theme: &VoxcellTheme, k: &Kit) -> El {
         .gap(2.0)
         .child(
             text("Memory & Session Continuity")
-                .font(card_title_font())
+                .font(card_title_font(theme))
                 .color(theme.text),
         )
         .child(
@@ -883,7 +931,7 @@ fn approvals_tab(state: &AppState, theme: &VoxcellTheme, k: &Kit) -> El {
                             .grow(1.0)
                             .min_w(0.0)
                             .child(text(meta).font(theme.mono_sm).color(theme.text_faint))
-                            .child(text(req.title.clone()).font(card_title_font()).color(theme.text)),
+                            .child(text(req.title.clone()).font(card_title_font(theme)).color(theme.text)),
                     )
                     .child(badge),
             );
@@ -895,7 +943,7 @@ fn approvals_tab(state: &AppState, theme: &VoxcellTheme, k: &Kit) -> El {
                 el().key(format!("queue-apr-cmd-{}", req.id))
                     .w_full()
                     .padding(8.0)
-                    .radius(8.0)
+                    .radius(theme.radius_control.min(10.0))
                     .fill(theme.bg.alpha(0.45))
                     .border(0.75, theme.border_subtle)
                     .child(
@@ -1227,7 +1275,7 @@ fn queue_header(state: &AppState, theme: &VoxcellTheme, k: &Kit) -> El {
         .justify_between()
         .items_center()
         .gap(8.0)
-        .child(text("Operations").font(section_font()).color(theme.text));
+        .child(text("Operations").font(section_font(theme)).color(theme.text));
     if state.channels.len() > 1 {
         let mut switcher = row()
             .key("queue-session-switcher")
@@ -1295,7 +1343,7 @@ fn jobs_tab(state: &AppState, theme: &VoxcellTheme, k: &Kit) -> El {
                 .items_center()
                 .child(
                     text(format!("Scheduled Jobs ({})", state.cron_jobs.len()))
-                        .font(section_font())
+                        .font(section_font(theme))
                         .color(theme.text),
                 )
                 .child(header_actions),

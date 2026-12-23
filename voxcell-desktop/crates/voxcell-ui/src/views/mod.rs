@@ -270,7 +270,9 @@ pub fn render_main_window(state: &AppState, cx: &mut Cx<AppState>) -> El {
                             s.voice.muted = next;
                             s.pending_commands.push(UiCommand::ToggleMute(next));
                         })
-                        .build(k),
+                        .build(k)
+                        .checked(!state.voice.muted)
+                        .label(if state.voice.muted { "Unmute voice output" } else { "Mute voice output" }),
                 )
                 .child(
                     Button::new("Phone HUD")
@@ -285,7 +287,9 @@ pub fn render_main_window(state: &AppState, cx: &mut Cx<AppState>) -> El {
                             s.phone_widget_open = next;
                             s.pending_commands.push(UiCommand::TogglePhoneWindow(next));
                         })
-                        .build(k),
+                        .build(k)
+                        .checked(state.phone_widget_open)
+                        .label(if state.phone_widget_open { "Close Phone HUD" } else { "Open Phone HUD" }),
                 )
                 .child(
                     Button::new("Settings")

@@ -350,7 +350,7 @@ pub fn render_home(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppState
         ))
         .w(pw)
         .h(ph)
-        .radius(16.0)
+        .radius(theme.radius_card)
         .fill(theme.bg.alpha(0.35))
         .border(
             1.0,
@@ -453,7 +453,8 @@ pub fn render_home(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppState
                         s.pending_commands.push(UiCommand::RefreshGateway);
                     })
                     .build(k)
-                    .key("home-gateway-retry"),
+                    .key("home-gateway-retry")
+                    .label("Retry gateway connection"),
             );
     }
 
@@ -488,7 +489,7 @@ pub fn render_home(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppState
         .w_full()
         .max_w(strip_w)
         .h(88.0)
-        .radius(10.0)
+        .radius(theme.radius_control)
         .on_pointer_move_local(move |s: &mut AppState, ev, _tx| {
             let nx = ((ev.x / strip_w) * 2.0 - 1.0).clamp(-1.0, 1.0);
             let ny = ((ev.y / 88.0) * 2.0 - 1.0).clamp(-1.0, 1.0);
@@ -511,7 +512,7 @@ pub fn render_home(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppState
         .max_w(strip_w)
         .padding(8.0)
         .gap(8.0)
-        .radius(10.0)
+        .radius(theme.radius_control)
         .fill(theme.card_fill)
         .backdrop_blur(10.0)
         .border(1.0, theme.border_strong)
@@ -539,7 +540,9 @@ pub fn render_home(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppState
                 .control_size(ControlSize::Small)
                 .on_press(toggle_home_vad)
                 .build(k)
-                .key("home-mic-toggle"),
+                .key("home-mic-toggle")
+                .checked(vad_on)
+                .label(if vad_on { "Hands-free mic on" } else { "Hands-free mic off" }),
         )
         .child(
             Button::new(if ptt_on { "PTT On" } else { "PTT" })
@@ -551,7 +554,9 @@ pub fn render_home(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppState
                 .control_size(ControlSize::Small)
                 .on_press(toggle_home_ptt)
                 .build(k)
-                .key("home-ptt-toggle"),
+                .key("home-ptt-toggle")
+                .checked(ptt_on)
+                .label(if ptt_on { "Push to talk on" } else { "Push to talk off" }),
         )
         .child(
             Button::new("Send")
@@ -580,7 +585,7 @@ pub fn render_home(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppState
         .gap(10.0)
         .child(stage_portrait)
         .child(mood_line)
-        .child(el().max_w(560.0).child(decoded_line));
+        .child(el().w_full().max_w(560.0).px(12.0).child(decoded_line));
     if state.ui_config.horizon_visible {
         center = center.child(fft_row);
     }
