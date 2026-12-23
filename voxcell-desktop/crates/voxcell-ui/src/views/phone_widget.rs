@@ -76,7 +76,7 @@ pub fn render_phone_widget(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<
                 )
                 .child(
                     text("CYBER COMMS // HUD")
-                        .font(TextStyle::new(11.0, 700.0).tracking(0.8).mono())
+                        .font(TextStyle::new(11.0 * theme.font_scale, 700.0).tracking(0.8).mono())
                         .color(theme.text),
                 ),
         )
@@ -89,7 +89,8 @@ pub fn render_phone_widget(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<
                     s.phone_call_started_ms = None;
                     s.pending_commands.push(UiCommand::TogglePhoneWindow(false));
                 })
-                .build(k),
+                .build(k)
+                .label("Close Phone HUD"),
         );
 
     // Elapsed call timer + call state line.
@@ -100,13 +101,13 @@ pub fn render_phone_widget(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<
         .items_center()
         .child(
             text(if call_live { "LIVE CALL" } else { "STANDBY" })
-                .font(TextStyle::new(10.0, 600.0).tracking(0.6).mono())
+                .font(TextStyle::new(10.0 * theme.font_scale, 600.0).tracking(0.6).mono())
                 .color(if call_live { theme.accent } else { theme.text_faint }),
         )
         .child(
             text(state.phone_call_timer_label())
                 .key("phone-call-timer")
-                .font(TextStyle::new(13.0, 700.0).mono())
+                .font(TextStyle::new(13.0 * theme.font_scale, 700.0).mono())
                 .color(theme.text),
         );
 
@@ -116,7 +117,7 @@ pub fn render_phone_widget(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<
         .h_full()
         .padding(12.0)
         .gap(10.0)
-        .radius(14.0)
+        .radius(theme.radius_card)
         // Translucent card: the detached window itself is transparent + borderless
         // (WindowOptions in bridge.rs), so the fill must carry alpha.
         .fill(theme.bg.alpha(0.88))
@@ -134,7 +135,7 @@ pub fn render_phone_widget(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
-                .radius(12.0)
+                .radius(theme.radius_control)
                 .fill(theme.surface.alpha(0.9))
                 .border(1.0, theme.border)
                 .center()
@@ -165,7 +166,9 @@ pub fn render_phone_widget(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<
                             s.voice.hands_free_vad = next;
                             s.pending_commands.push(UiCommand::ToggleMic(next));
                         })
-                        .build(k),
+                        .build(k)
+                        .checked(mic_on)
+                        .label(if mic_on { "Microphone active" } else { "Enable microphone push to talk" }),
                 )
                 .child(
                     Button::new(if state.voice.muted { "Unmute" } else { "Mute TTS" })
@@ -180,7 +183,9 @@ pub fn render_phone_widget(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<
                             s.voice.muted = next;
                             s.pending_commands.push(UiCommand::ToggleMute(next));
                         })
-                        .build(k),
+                        .build(k)
+                        .checked(state.voice.muted)
+                        .label(if state.voice.muted { "Unmute voice output" } else { "Mute voice output" }),
                 )
                 .child(
                     Button::new("Hangup")
