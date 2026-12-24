@@ -94,14 +94,31 @@ export function AssetCompareView({
       : null;
     const rigDiff = rigBefore !== null && rigAfter !== null ? rigAfter - rigBefore : null;
 
+    const trisDiff = statsAfter.triangles - statsBefore.triangles;
+    const meshesDiff = statsAfter.meshes - statsBefore.meshes;
+    const matsDiff = statsAfter.materials - statsBefore.materials;
+    const sizeDiffBytes =
+      typeof beforeItem.sizeBytes === 'number' && typeof afterItem.sizeBytes === 'number'
+        ? afterItem.sizeBytes - beforeItem.sizeBytes
+        : null;
+    const gradeRank: Record<string, number> = { A: 4, B: 3, C: 2, D: 1 };
+    const gradeDiff = (gradeRank[afterAudit.grade] ?? 0) - (gradeRank[beforeAudit.grade] ?? 0);
+
     return {
-      tris: fmt(statsAfter.triangles - statsBefore.triangles, 'tris'),
-      meshes: fmt(statsAfter.meshes - statsBefore.meshes, 'meshes'),
-      mats: fmt(statsAfter.materials - statsBefore.materials, 'mats'),
+      tris: fmt(trisDiff, 'tris'),
+      trisDiff,
+      meshes: fmt(meshesDiff, 'dc/meshes'),
+      meshesDiff,
+      mats: fmt(matsDiff, 'mats'),
+      matsDiff,
       size: sizeDelta,
+      sizeDiffBytes,
       grade: `${beforeAudit.grade}→${afterAudit.grade}`,
+      gradeDiff,
       color0: c0Diff !== null && (c0Diff !== 0 || statsAfter.qaReport!.color0Warnings.length > 0) ? `${c0Diff > 0 ? '+' : ''}${c0Diff} C0` : null,
+      c0Diff,
       rig: rigDiff !== null && (rigDiff !== 0 || rigAfter! > 0) ? `${rigDiff > 0 ? '+' : ''}${rigDiff} rig` : null,
+      rigDiff,
     };
   }, [statsBefore, statsAfter, beforeItem.sizeBytes, afterItem.sizeBytes]);
 
@@ -270,31 +287,77 @@ export function AssetCompareView({
               className="px-3 py-1 border-b border-white/[0.06] bg-black/35 flex flex-wrap items-center justify-between gap-2 font-mono text-[10px]"
             >
               <span className="text-zinc-400">Delta (After vs Before)</span>
-              <div className="flex items-center gap-2 tabular-nums">
-                <span className="text-cyan-200">{modelDeltas.tris}</span>
-                <span className="text-zinc-500">·</span>
-                <span className="text-zinc-300">{modelDeltas.meshes}</span>
-                <span className="text-zinc-500">·</span>
-                <span className="text-zinc-300">{modelDeltas.mats}</span>
+              <div className="flex flex-wrap items-center gap-1.5 tabular-nums">
+                <span
+                  className={`px-1.5 py-0.5 rounded border text-[9.5px] ${
+                    modelDeltas.trisDiff < 0
+                      ? 'border-emerald-400/35 bg-emerald-500/15 text-emerald-200'
+                      : modelDeltas.trisDiff > 0
+                        ? 'border-rose-400/35 bg-rose-500/15 text-rose-200'
+                        : 'border-white/10 bg-white/[0.04] text-zinc-300'
+                  }`}
+                >
+                  {modelDeltas.tris}
+                </span>
+                <span
+                  className={`px-1.5 py-0.5 rounded border text-[9.5px] ${
+                    modelDeltas.meshesDiff < 0
+                      ? 'border-emerald-400/35 bg-emerald-500/15 text-emerald-200'
+                      : modelDeltas.meshesDiff > 0
+                        ? 'border-amber-400/35 bg-amber-500/15 text-amber-200'
+                        : 'border-white/10 bg-white/[0.04] text-zinc-300'
+                  }`}
+                >
+                  {modelDeltas.meshes}
+                </span>
+                <span className="px-1.5 py-0.5 rounded border border-white/10 bg-white/[0.04] text-[9.5px] text-zinc-300">
+                  {modelDeltas.mats}
+                </span>
                 {modelDeltas.size && (
-                  <>
-                    <span className="text-zinc-500">·</span>
-                    <span className="text-zinc-200">{modelDeltas.size}</span>
-                  </>
+                  <span
+                    className={`px-1.5 py-0.5 rounded border text-[9.5px] ${
+                      (modelDeltas.sizeDiffBytes ?? 0) < 0
+                        ? 'border-emerald-400/35 bg-emerald-500/15 text-emerald-200'
+                        : (modelDeltas.sizeDiffBytes ?? 0) > 0
+                          ? 'border-rose-400/35 bg-rose-500/15 text-rose-200'
+                          : 'border-white/10 bg-white/[0.04] text-zinc-200'
+                    }`}
+                  >
+                    {modelDeltas.size}
+                  </span>
                 )}
-                <span className="text-zinc-500">·</span>
-                <span className="text-emerald-200">QA {modelDeltas.grade}</span>
+                <span
+                  className={`px-1.5 py-0.5 rounded border text-[9.5px] ${
+                    modelDeltas.gradeDiff > 0
+                      ? 'border-emerald-400/40 bg-emerald-500/18 text-emerald-200'
+                      : modelDeltas.gradeDiff < 0
+                        ? 'border-rose-400/40 bg-rose-500/18 text-rose-200'
+                        : 'border-cyan-400/30 bg-cyan-500/12 text-cyan-200'
+                  }`}
+                >
+                  QA {modelDeltas.grade}
+                </span>
                 {modelDeltas.color0 && (
-                  <>
-                    <span className="text-zinc-500">·</span>
-                    <span className="text-rose-200">{modelDeltas.color0}</span>
-                  </>
+                  <span
+                    className={`px-1.5 py-0.5 rounded border text-[9.5px] ${
+                      (modelDeltas.c0Diff ?? 0) < 0
+                        ? 'border-emerald-400/35 bg-emerald-500/15 text-emerald-200'
+                        : 'border-rose-400/40 bg-rose-500/18 text-rose-200'
+                    }`}
+                  >
+                    {modelDeltas.color0}
+                  </span>
                 )}
                 {modelDeltas.rig && (
-                  <>
-                    <span className="text-zinc-500">·</span>
-                    <span className="text-amber-200">{modelDeltas.rig}</span>
-                  </>
+                  <span
+                    className={`px-1.5 py-0.5 rounded border text-[9.5px] ${
+                      (modelDeltas.rigDiff ?? 0) < 0
+                        ? 'border-emerald-400/35 bg-emerald-500/15 text-emerald-200'
+                        : 'border-amber-400/40 bg-amber-500/18 text-amber-200'
+                    }`}
+                  >
+                    {modelDeltas.rig}
+                  </span>
                 )}
               </div>
             </div>

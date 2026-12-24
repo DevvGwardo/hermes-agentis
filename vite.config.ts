@@ -1,7 +1,7 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
-import {defineConfig} from 'vite';
+import { defineConfig } from 'vite';
 
 export default defineConfig(() => {
   return {
@@ -10,7 +10,33 @@ export default defineConfig(() => {
       rolldownOptions: {
         output: {
           codeSplitting: {
-            groups: [{ name: 'vendor', test: /[\\/]node_modules[\\/]/ }],
+            groups: [
+              {
+                name: 'react-vendor',
+                test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+                priority: 30,
+              },
+              {
+                name: 'three-addons',
+                test: /[\\/]node_modules[\\/]three[\\/]examples[\\/]/,
+                priority: 25,
+              },
+              {
+                name: 'three-core',
+                test: /[\\/]node_modules[\\/]three[\\/]/,
+                priority: 20,
+              },
+              {
+                name: 'lucide-icons',
+                test: /[\\/]node_modules[\\/]lucide-react[\\/]/,
+                priority: 15,
+              },
+              {
+                name: 'vendor',
+                test: /[\\/]node_modules[\\/]/,
+                priority: 10,
+              },
+            ],
           },
         },
       },

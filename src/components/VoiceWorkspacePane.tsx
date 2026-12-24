@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   PanelLeft,
   Mic,
@@ -108,7 +108,8 @@ import { MobileWorkspaceBar } from './MobileWorkspaceBar';
 import { SlashCommandPalette } from './SlashCommandPalette';
 import { ThreadMessageContent, renderHighlightedText } from './ThreadMessageContent';
 import { ThreadImageGallery } from './ThreadImageGallery';
-import { ThreadMediaSidebar } from './ThreadMediaSidebar';
+import { StageErrorBoundary } from './StageErrorBoundary';
+const ThreadMediaSidebar = lazy(() => import('./ThreadMediaSidebar').then((m) => ({ default: m.ThreadMediaSidebar })));
 import {
   extractMessageImages,
   type ChatImageItem,
@@ -3511,7 +3512,15 @@ export function VoiceWorkspacePane({
 
           {/* Dedicated Right Game Dev Stage (Split on wide desktop, Overlay drawer on narrower viewports) */}
           {mediaSidebarOpen && (
-            <ThreadMediaSidebar
+            <StageErrorBoundary label="Game Dev Stage" onReset={() => setMediaSidebarOpen(false)}>
+              <Suspense
+                fallback={
+                  <aside className="hidden lg:flex w-[440px] shrink-0 flex-col items-center justify-center rounded-2xl border border-white/[0.08] bg-[#080B12]/90 font-mono text-xs text-zinc-400">
+                    Loading Game Dev Stage…
+                  </aside>
+                }
+              >
+                <ThreadMediaSidebar
               items={threadMedia.items}
               groups={threadMedia.groups}
               selectedKey={selectedMediaKey}
@@ -3589,6 +3598,8 @@ export function VoiceWorkspacePane({
                 }
               }}
             />
+              </Suspense>
+            </StageErrorBoundary>
           )}
 
           {/* Dedicated Right Tasks Sidebar (Split on >=900px stage, Overlay drawer on narrower desktop stages) */}

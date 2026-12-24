@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import {
   loadBackgroundSettings,
@@ -10,9 +10,10 @@ import {
   ONBOARDING_COMPLETED_EVENT,
   loadOnboardingCompleted,
 } from './onboarding/trigger';
-import { QuickJumpModal } from './components/QuickJumpModal';
+const QuickJumpModal = lazy(() => import('./components/QuickJumpModal').then((m) => ({ default: m.QuickJumpModal })));
 import { SidebarWorkspace } from './components/SidebarWorkspace';
-import { UiCustomizerStudio, type StudioTab } from './components/UiCustomizerStudio';
+import type { StudioTab } from './components/UiCustomizerStudio';
+const UiCustomizerStudio = lazy(() => import('./components/UiCustomizerStudio').then((m) => ({ default: m.UiCustomizerStudio })));
 import { VoiceWorkspacePane, type WorkspacePanelView } from './components/VoiceWorkspacePane';
 import {
   buildQuickJumpItems,
@@ -2590,46 +2591,54 @@ export default function App() {
         </div>
       )}
 
-      <QuickJumpModal
-        open={quickJumpOpen}
-        onClose={() => setQuickJumpOpen(false)}
-        items={quickJumpItems}
-        onExecute={handleExecuteQuickJump}
-        isMuted={voice.voiceState.isMuted}
-      />
+      {quickJumpOpen && (
+        <Suspense fallback={null}>
+          <QuickJumpModal
+            open={quickJumpOpen}
+            onClose={() => setQuickJumpOpen(false)}
+            items={quickJumpItems}
+            onExecute={handleExecuteQuickJump}
+            isMuted={voice.voiceState.isMuted}
+          />
+        </Suspense>
+      )}
 
-      <UiCustomizerStudio
-        open={customizerOpen}
-        activeTab={customizerTab}
-        onChangeTab={setCustomizerTab}
-        onClose={() => setCustomizerOpen(false)}
-        config={uiConfig}
-        mood={mood}
-        showThinking={showThinking}
-        voiceMuted={voice.voiceState.isMuted}
-        canUndo={canUndoUi}
-        onApplyPatch={applyAgentUiPatch}
-        onUndo={handleUndoUi}
-        onAskAgent={(prompt) => {
-          void processUserInput(prompt, 'cli');
-        }}
-        snapshot={buildLivePreferencesSnapshot('sync')}
-        vaultStorageLabel={vaultStorageLabel}
-        lastSyncedAt={vaultLastSyncedAt}
-        updateStatus={updateStatus}
-        checkingUpdate={checkingUpdate}
-        applyingUpdate={applyingUpdate}
-        updateSteps={updateSteps}
-        updateError={updateError}
-        backups={vaultBackups}
-        busyBackup={busyBackup}
-        onCheckUpdates={() => void handleCheckUpdates()}
-        onApplyUpdate={() => void handleApplyUpdate()}
-        onCreateBackup={() => void handleCreateBackup()}
-        onRestoreBackup={(id) => void handleRestoreBackup(id)}
-        onImportSnapshot={(snap) => void handleImportSnapshot(snap)}
-        onDismissUpdateReceipt={handleDismissUpdateReceipt}
-      />
+      {customizerOpen && (
+        <Suspense fallback={null}>
+          <UiCustomizerStudio
+            open={customizerOpen}
+            activeTab={customizerTab}
+            onChangeTab={setCustomizerTab}
+            onClose={() => setCustomizerOpen(false)}
+            config={uiConfig}
+            mood={mood}
+            showThinking={showThinking}
+            voiceMuted={voice.voiceState.isMuted}
+            canUndo={canUndoUi}
+            onApplyPatch={applyAgentUiPatch}
+            onUndo={handleUndoUi}
+            onAskAgent={(prompt) => {
+              void processUserInput(prompt, 'cli');
+            }}
+            snapshot={buildLivePreferencesSnapshot('sync')}
+            vaultStorageLabel={vaultStorageLabel}
+            lastSyncedAt={vaultLastSyncedAt}
+            updateStatus={updateStatus}
+            checkingUpdate={checkingUpdate}
+            applyingUpdate={applyingUpdate}
+            updateSteps={updateSteps}
+            updateError={updateError}
+            backups={vaultBackups}
+            busyBackup={busyBackup}
+            onCheckUpdates={() => void handleCheckUpdates()}
+            onApplyUpdate={() => void handleApplyUpdate()}
+            onCreateBackup={() => void handleCreateBackup()}
+            onRestoreBackup={(id) => void handleRestoreBackup(id)}
+            onImportSnapshot={(snap) => void handleImportSnapshot(snap)}
+            onDismissUpdateReceipt={handleDismissUpdateReceipt}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

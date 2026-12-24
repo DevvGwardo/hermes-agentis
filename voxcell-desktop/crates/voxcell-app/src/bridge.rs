@@ -142,6 +142,15 @@ struct PhoneSlot {
     spawn_failed: bool,
 }
 
+impl Drop for PhoneSlot {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
 impl Default for PhoneMode {
     fn default() -> Self {
         PhoneMode::Embedded
@@ -228,8 +237,9 @@ fn poll_phone_window(state: &mut AppState, t_seconds: f64, tx: &mut Tx) -> bool 
     } else {
         0.016
     };
-    let _ = step_phone_window(state, dt);
-    tx.wake_after(std::time::Duration::from_millis(33));
+    let changed = step_phone_window(state, dt);
+    let active = changed || state.audio.is_speaking || state.audio.is_listening || state.phone_widget_open;
+    tx.wake_after(std::time::Duration::from_millis(if active { 33 } else { 200 }));
     true
 }
 

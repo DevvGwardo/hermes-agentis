@@ -2,21 +2,27 @@ import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
-import { KTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
-import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
-import { PLYLoader } from 'three/examples/jsm/loaders/PLYLoader.js';
-import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
-import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
-import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js';
-import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
-import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import type { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import type { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import type { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+import type { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import type { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { createOnDemandRenderController } from '../utils/onDemandRender';
+import {
+  estimateTextureVramBytes,
+  formatBytesCompact,
+  resourceMonitorStore,
+} from '../utils/resourceMonitor';
+import {
+  checkWebGlError,
+  classifyModelLoadError,
+  disposeHelperObject,
+  disposeObject3DDeterministic,
+  getSharedDracoLoader,
+  getSharedKtx2Loader,
+  getSharedRoomEnvironment,
+} from '../utils/threeSharedPool';
 import {
   Box,
   Camera,
@@ -290,27 +296,6 @@ function createHumanScaleReference(): THREE.Group {
   return group;
 }
 
-function disposeObject3D(root: THREE.Object3D): void {
-  root.traverse((obj) => {
-    const mesh = obj as THREE.Mesh;
-    if (mesh.geometry) {
-      mesh.geometry.dispose();
-    }
-    if (mesh.material) {
-      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-      for (const m of mats) {
-        const matRec = m as unknown as Record<string, unknown>;
-        for (const val of Object.values(matRec)) {
-          if (val instanceof THREE.Texture) {
-            val.dispose();
-          }
-        }
-        m.dispose();
-      }
-    }
-  });
-}
-
 export function GameModelViewer({
   src,
   rawSource,
@@ -329,6 +314,21 @@ export function GameModelViewer({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [errorHint, setErrorHint] = useState<string | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
+  const [showPerfHud, setShowPerfHud] = useState(false);
+  const [perfHud, setPerfHud] = useState<{
+    fps: number;
+    frameMs: number;
+    drawCalls: number;
+    triangles: number;
+    geometries: number;
+    textures: number;
+    vramBytes: number;
+    idle: boolean;
+  } | null>(null);
+  const showPerfHudRef = useRef(showPerfHud);
+  showPerfHudRef.current = showPerfHud;
   const [stats, setStats] = useState<ModelStats | null>(null);
   const [meshNodes, setMeshNodes] = useState<MeshNodeInfo[]>([]);
   const [meshTreeOpen, setMeshTreeOpen] = useState(false);
@@ -405,6 +405,7 @@ export function GameModelViewer({
     activeClipIdx,
     playingAnim,
     animSpeed,
+    recording,
   });
   stateRef.current = {
     shadingMode,
@@ -428,6 +429,7 @@ export function GameModelViewer({
     activeClipIdx,
     playingAnim,
     animSpeed,
+    recording,
   };
 
   const sceneApiRef = useRef<{
@@ -475,6 +477,7 @@ export function GameModelViewer({
     let disposed = false;
     setLoading(true);
     setError(null);
+    setErrorHint(null);
     setStats(null);
     setMeshNodes([]);
     setMaterialNodes([]);
@@ -579,31 +582,54 @@ export function GameModelViewer({
       }
     };
 
-    const ensureComposer = () => {
-      if (composer) return composer;
-      const w = Math.max(container.clientWidth, 1);
-      const h = Math.max(container.clientHeight, 1);
-      composerTarget = new THREE.WebGLRenderTarget(w, h, {
-        type: THREE.HalfFloatType,
-        samples: 0,
-      });
-      composer = new EffectComposer(renderer, composerTarget);
-      renderPass = new RenderPass(scene, activeCamera);
-      hdrClampPass = new ShaderPass(hdrClampShader);
-      bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.35, 0.45, 0.92);
-      outputPass = new OutputPass();
-      composer.addPass(renderPass);
-      composer.addPass(hdrClampPass);
-      composer.addPass(bloomPass);
-      composer.addPass(outputPass);
-      return composer;
+    let composerLoading = false;
+    let requestRenderFn: (dampingFrames?: number) => void = () => {};
+
+    const loadComposerAsync = () => {
+      if (composer || composerLoading || disposed) return;
+      composerLoading = true;
+      void Promise.all([
+        import('three/examples/jsm/postprocessing/EffectComposer.js'),
+        import('three/examples/jsm/postprocessing/RenderPass.js'),
+        import('three/examples/jsm/postprocessing/ShaderPass.js'),
+        import('three/examples/jsm/postprocessing/UnrealBloomPass.js'),
+        import('three/examples/jsm/postprocessing/OutputPass.js'),
+      ])
+        .then(([ec, rp, sp, ub, op]) => {
+          composerLoading = false;
+          if (disposed || !stateRef.current.bloomEnabled || composer) return;
+          const w = Math.max(container.clientWidth, 1);
+          const h = Math.max(container.clientHeight, 1);
+          composerTarget = new THREE.WebGLRenderTarget(w, h, {
+            type: THREE.HalfFloatType,
+            samples: 0,
+          });
+          composer = new ec.EffectComposer(renderer, composerTarget);
+          composer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+          renderPass = new rp.RenderPass(scene, activeCamera);
+          hdrClampPass = new sp.ShaderPass(hdrClampShader);
+          bloomPass = new ub.UnrealBloomPass(new THREE.Vector2(w, h), 0.35, 0.45, 0.92);
+          outputPass = new op.OutputPass();
+          composer.addPass(renderPass);
+          composer.addPass(hdrClampPass);
+          composer.addPass(bloomPass);
+          composer.addPass(outputPass);
+          requestRenderFn(2);
+        })
+        .catch(() => {
+          composerLoading = false;
+        });
     };
 
     const renderFrame = () => {
       if (stateRef.current.bloomEnabled) {
-        const comp = ensureComposer();
-        if (renderPass) renderPass.camera = activeCamera;
-        comp.render();
+        if (composer) {
+          if (renderPass) renderPass.camera = activeCamera;
+          composer.render();
+        } else {
+          loadComposerAsync();
+          renderer.render(scene, activeCamera);
+        }
       } else {
         if (composer) disposeComposer();
         renderer.render(scene, activeCamera);
@@ -617,7 +643,7 @@ export function GameModelViewer({
     renderer.domElement.style.height = '100%';
 
     const pmrem = new THREE.PMREMGenerator(renderer);
-    const envTarget = pmrem.fromScene(new RoomEnvironment(), 0.04);
+    let envTarget = pmrem.fromScene(getSharedRoomEnvironment(), 0.04);
     scene.environment = envTarget.texture;
 
     const controls = new OrbitControls(activeCamera as THREE.Camera, renderer.domElement);
@@ -630,6 +656,7 @@ export function GameModelViewer({
     let applyingExternalCam = false;
     let lastCamEmit = 0;
     const onControlsChange = () => {
+      requestRenderFn(24);
       if (applyingExternalCam || !onCameraChangeRef.current) return;
       const now = performance.now();
       if (now - lastCamEmit < 32) return;
@@ -638,15 +665,44 @@ export function GameModelViewer({
       const t = controls.target;
       onCameraChangeRef.current([p.x, p.y, p.z], [t.x, t.y, t.z]);
     };
+    const onControlsStart = () => requestRenderFn(30);
+    const onControlsEnd = () => requestRenderFn(45);
     controls.addEventListener('change', onControlsChange);
+    controls.addEventListener('start', onControlsStart);
+    controls.addEventListener('end', onControlsEnd);
 
+    let contextLost = false;
     const onContextLost = (ev: Event) => {
       ev.preventDefault();
+      contextLost = true;
       if (!disposed) {
-        setError('WebGL context lost (browser GPU limit reached). Click Reload or close extra 3D panes.');
+        setError('WebGL context lost (GPU reset or browser context limit reached).');
+        setErrorHint('Waiting for GPU recovery — or click Reload to reinitialize this viewport.');
+      }
+    };
+    const onContextRestored = () => {
+      contextLost = false;
+      if (disposed) return;
+      try {
+        envTarget.dispose();
+        envTarget = pmrem.fromScene(getSharedRoomEnvironment(), 0.04);
+        if (stateRef.current.lighting !== 'unlit') {
+          scene.environment = envTarget.texture;
+        }
+        if (composer) {
+          disposeComposer();
+          if (stateRef.current.bloomEnabled) loadComposerAsync();
+        }
+        setError(null);
+        setErrorHint(null);
+        requestRenderFn(4);
+      } catch {
+        setError('WebGL context could not be restored automatically.');
+        setErrorHint('Click Reload to rebuild the 3D viewport.');
       }
     };
     renderer.domElement.addEventListener('webglcontextlost', onContextLost, false);
+    renderer.domElement.addEventListener('webglcontextrestored', onContextRestored, false);
 
     // Debug materials (disposed on unmount)
     const normalMat = new THREE.MeshNormalMaterial({ flatShading: false });
@@ -715,6 +771,7 @@ export function GameModelViewer({
       }
       setMeasureResult(null);
       setMeasurePointCount(0);
+      requestRenderFn(2);
     };
 
     // Lights
@@ -765,6 +822,7 @@ export function GameModelViewer({
     let clips: THREE.AnimationClip[] = [];
     let currentAction: THREE.AnimationAction | null = null;
     let frameRadius = 2.0;
+    let estimatedVramBytes = 0;
     let frameCenterY = 0.75;
 
     const originalMaterials = new Map<THREE.Mesh, THREE.Material | THREE.Material[]>();
@@ -825,6 +883,7 @@ export function GameModelViewer({
       perspCamera.updateProjectionMatrix();
       syncOrthoFrustum(perspCamera.aspect, dist);
       controls.update();
+      requestRenderFn(3);
     };
 
     const applyVisualFlags = () => {
@@ -983,6 +1042,7 @@ export function GameModelViewer({
       for (const overlay of wireOverlays) {
         overlay.visible = s.shadingMode === 'wire-overlay';
       }
+      requestRenderFn(3);
     };
 
     const selectClip = (idx: number) => {
@@ -996,6 +1056,7 @@ export function GameModelViewer({
       currentAction.reset().play();
       setAnimDuration(clip.duration || 0);
       setAnimTime(0);
+      requestRenderFn(3);
     };
 
     const seekAnim = (timeSec: number) => {
@@ -1005,6 +1066,7 @@ export function GameModelViewer({
       currentAction.time = clamped;
       mixer.update(0);
       setAnimTime(clamped);
+      requestRenderFn(2);
     };
 
     const captureDataUrl = () => {
@@ -1133,6 +1195,7 @@ export function GameModelViewer({
       setMeshNodes((prev) =>
         prev.map((n) => (n.uuid === uuid ? { ...n, visible: mesh.visible } : n))
       );
+      requestRenderFn(2);
     };
 
     const showAllMeshes = () => {
@@ -1140,6 +1203,7 @@ export function GameModelViewer({
         mesh.visible = true;
       }
       setMeshNodes((prev) => prev.map((n) => ({ ...n, visible: true })));
+      requestRenderFn(2);
     };
 
     const setMorphWeight = (name: string, weight: number) => {
@@ -1155,6 +1219,7 @@ export function GameModelViewer({
       setMorphTargets((prev) =>
         prev.map((m) => (m.name === name ? { ...m, value: clamped } : m))
       );
+      requestRenderFn(2);
     };
 
     const resetMorphWeights = () => {
@@ -1166,6 +1231,7 @@ export function GameModelViewer({
         }
       }
       setMorphTargets((prev) => prev.map((m) => ({ ...m, value: 0 })));
+      requestRenderFn(2);
     };
 
     // Raycast click handler: 3D Tape Measure (Measure mode) or Alt+Click Mesh Picker
@@ -1240,6 +1306,7 @@ export function GameModelViewer({
         measureGroup.add(line);
         setMeasureResult(computeMeasure3D(measurePoints[0], measurePoints[1]));
       }
+      requestRenderFn(2);
     };
 
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
@@ -1316,7 +1383,8 @@ export function GameModelViewer({
       },
       exportGlb: () =>
         new Promise<Blob | null>((resolve) => {
-          if (!loadedRoot) {
+          const rootToExport = loadedRoot;
+          if (!rootToExport) {
             resolve(null);
             return;
           }
@@ -1335,9 +1403,10 @@ export function GameModelViewer({
             w.visible = false;
           });
 
+          void import('three/examples/jsm/exporters/GLTFExporter.js').then(({ GLTFExporter }) => {
           const exporter = new GLTFExporter();
           exporter.parse(
-            loadedRoot,
+            rootToExport,
             (result) => {
               for (const [mesh, m] of prevMats.entries()) mesh.material = m;
               wireOverlays.forEach((w, i) => {
@@ -1358,6 +1427,7 @@ export function GameModelViewer({
             },
             { binary: true, animations: clips, onlyVisible: true }
           );
+          }).catch(() => resolve(null));
         }),
       applyExternalCamera: (pos, target) => {
         applyingExternalCam = true;
@@ -1366,12 +1436,13 @@ export function GameModelViewer({
         controls.target.set(target[0], target[1], target[2]);
         controls.update();
         applyingExternalCam = false;
+        requestRenderFn(3);
       },
     };
 
     const attachLoadedModel = (root: THREE.Object3D, loadedClips: THREE.AnimationClip[]) => {
       if (disposed) {
-        disposeObject3D(root);
+        disposeObject3DDeterministic(root);
         return;
       }
 
@@ -1610,6 +1681,7 @@ export function GameModelViewer({
         }
       }
       setMaterialNodes(collectedMaterials);
+      estimatedVramBytes = estimateTextureVramBytes(collectedTexDims);
       setTextureDims(collectedTexDims);
       onStatsReady?.(computedStats);
 
@@ -1621,11 +1693,9 @@ export function GameModelViewer({
     const ext = extension.toLowerCase();
     const onLoadError = (err: unknown) => {
       if (disposed) return;
-      const msg =
-        err instanceof Error && err.message
-          ? err.message
-          : `Failed to load ${filename}`;
-      setError(msg);
+      const classified = classifyModelLoadError(err, filename);
+      setError(classified.summary);
+      setErrorHint(classified.hint);
       setLoading(false);
     };
 
@@ -1639,18 +1709,10 @@ export function GameModelViewer({
       ? withAssetCacheBust(siblingBaseUrl, reloadNonce)
       : src;
 
-    let dracoLoader: DRACOLoader | null = null;
-    let ktx2Loader: KTX2Loader | null = null;
-
     if (ext === '.glb' || ext === '.gltf') {
       const loader = new GLTFLoader();
-      dracoLoader = new DRACOLoader();
-      dracoLoader.setDecoderPath('/api/hermes/draco/');
-      loader.setDRACOLoader(dracoLoader);
-      ktx2Loader = new KTX2Loader();
-      ktx2Loader.setTranscoderPath('/api/hermes/basis/');
-      ktx2Loader.detectSupport(renderer);
-      loader.setKTX2Loader(ktx2Loader);
+      loader.setDRACOLoader(getSharedDracoLoader());
+      loader.setKTX2Loader(getSharedKtx2Loader(renderer));
       loader.setMeshoptDecoder(MeshoptDecoder);
       loader.load(
         effectiveSrc,
@@ -1659,110 +1721,179 @@ export function GameModelViewer({
         onLoadError
       );
     } else if (ext === '.obj') {
-      const loadObj = (materials?: MTLLoader.MaterialCreator) => {
-        const loader = new OBJLoader();
-        if (materials) loader.setMaterials(materials);
-        loader.load(
-          effectiveSrc,
-          (obj) => {
-            obj.traverse((child) => {
-              const mesh = child as THREE.Mesh;
-              if (mesh.isMesh && !mesh.material) {
-                mesh.material = new THREE.MeshStandardMaterial({
-                  color: 0xcbd5e1,
-                  roughness: 0.55,
-                  metalness: 0.15,
+      void Promise.all([
+        import('three/examples/jsm/loaders/OBJLoader.js'),
+        import('three/examples/jsm/loaders/MTLLoader.js'),
+      ])
+        .then(([{ OBJLoader }, { MTLLoader }]) => {
+          if (disposed) return;
+          const loadObj = (materials?: InstanceType<typeof MTLLoader.MaterialCreator>) => {
+            const loader = new OBJLoader();
+            if (materials) loader.setMaterials(materials);
+            loader.load(
+              effectiveSrc,
+              (obj) => {
+                obj.traverse((child) => {
+                  const mesh = child as THREE.Mesh;
+                  if (mesh.isMesh && !mesh.material) {
+                    mesh.material = new THREE.MeshStandardMaterial({
+                      color: 0xcbd5e1,
+                      roughness: 0.55,
+                      metalness: 0.15,
+                    });
+                  }
                 });
-              }
-            });
-            attachLoadedModel(obj, []);
-          },
-          undefined,
-          onLoadError
-        );
-      };
+                attachLoadedModel(obj, []);
+              },
+              undefined,
+              onLoadError
+            );
+          };
 
-      if (siblingBaseUrl) {
-        const mtlUrl = siblingBaseUrl.replace(/\.obj$/i, '.mtl');
-        const mtlLoader = new MTLLoader();
-        mtlLoader.load(
-          withAssetCacheBust(mtlUrl, reloadNonce),
-          (materials) => {
-            materials.preload();
-            loadObj(materials);
-          },
-          undefined,
-          () => loadObj()
-        );
-      } else {
-        loadObj();
-      }
+          if (siblingBaseUrl) {
+            const mtlUrl = siblingBaseUrl.replace(/\.obj$/i, '.mtl');
+            const mtlLoader = new MTLLoader();
+            mtlLoader.load(
+              withAssetCacheBust(mtlUrl, reloadNonce),
+              (materials) => {
+                materials.preload();
+                loadObj(materials);
+              },
+              undefined,
+              () => loadObj()
+            );
+          } else {
+            loadObj();
+          }
+        })
+        .catch(onLoadError);
     } else if (ext === '.stl') {
-      const loader = new STLLoader();
-      loader.load(
-        effectiveSrc,
-        (geometry) => {
-          geometry.computeVertexNormals();
-          const mat = new THREE.MeshStandardMaterial({
-            color: 0x94a3b8,
-            roughness: 0.42,
-            metalness: 0.25,
-          });
-          const mesh = new THREE.Mesh(geometry, mat);
-          const group = new THREE.Group();
-          group.add(mesh);
-          attachLoadedModel(group, []);
-        },
-        undefined,
-        onLoadError
-      );
+      void import('three/examples/jsm/loaders/STLLoader.js')
+        .then(({ STLLoader }) => {
+          if (disposed) return;
+          const loader = new STLLoader();
+          loader.load(
+            effectiveSrc,
+            (geometry) => {
+              geometry.computeVertexNormals();
+              const mat = new THREE.MeshStandardMaterial({
+                color: 0x94a3b8,
+                roughness: 0.42,
+                metalness: 0.25,
+              });
+              const mesh = new THREE.Mesh(geometry, mat);
+              const group = new THREE.Group();
+              group.add(mesh);
+              attachLoadedModel(group, []);
+            },
+            undefined,
+            onLoadError
+          );
+        })
+        .catch(onLoadError);
     } else if (ext === '.fbx') {
-      const loader = new FBXLoader();
-      loader.load(
-        effectiveSrc,
-        (fbx) => {
-          fbx.traverse((child) => {
-            const mesh = child as THREE.Mesh;
-            if (mesh.isMesh && !mesh.material) {
-              mesh.material = new THREE.MeshStandardMaterial({
-                color: 0xcbd5e1,
-                roughness: 0.55,
+      void import('three/examples/jsm/loaders/FBXLoader.js')
+        .then(({ FBXLoader }) => {
+          if (disposed) return;
+          const loader = new FBXLoader();
+          loader.load(
+            effectiveSrc,
+            (fbx) => {
+              fbx.traverse((child) => {
+                const mesh = child as THREE.Mesh;
+                if (mesh.isMesh && !mesh.material) {
+                  mesh.material = new THREE.MeshStandardMaterial({
+                    color: 0xcbd5e1,
+                    roughness: 0.55,
+                    metalness: 0.15,
+                  });
+                }
+              });
+              attachLoadedModel(fbx, fbx.animations || []);
+            },
+            undefined,
+            onLoadError
+          );
+        })
+        .catch(onLoadError);
+    } else if (ext === '.ply') {
+      void import('three/examples/jsm/loaders/PLYLoader.js')
+        .then(({ PLYLoader }) => {
+          if (disposed) return;
+          const loader = new PLYLoader();
+          loader.load(
+            effectiveSrc,
+            (geometry) => {
+              if (!geometry.getAttribute('normal')) {
+                geometry.computeVertexNormals();
+              }
+              const hasVertexColors = Boolean(geometry.getAttribute('color'));
+              const mat = new THREE.MeshStandardMaterial({
+                color: hasVertexColors ? 0xffffff : 0x94a3b8,
+                vertexColors: hasVertexColors,
+                roughness: 0.5,
                 metalness: 0.15,
               });
-            }
-          });
-          attachLoadedModel(fbx, fbx.animations || []);
-        },
-        undefined,
-        onLoadError
-      );
-    } else if (ext === '.ply') {
-      const loader = new PLYLoader();
-      loader.load(
-        effectiveSrc,
-        (geometry) => {
-          if (!geometry.getAttribute('normal')) {
-            geometry.computeVertexNormals();
-          }
-          const hasVertexColors = Boolean(geometry.getAttribute('color'));
-          const mat = new THREE.MeshStandardMaterial({
-            color: hasVertexColors ? 0xffffff : 0x94a3b8,
-            vertexColors: hasVertexColors,
-            roughness: 0.5,
-            metalness: 0.15,
-          });
-          const mesh = new THREE.Mesh(geometry, mat);
-          const group = new THREE.Group();
-          group.add(mesh);
-          attachLoadedModel(group, []);
-        },
-        undefined,
-        onLoadError
-      );
+              const mesh = new THREE.Mesh(geometry, mat);
+              const group = new THREE.Group();
+              group.add(mesh);
+              attachLoadedModel(group, []);
+            },
+            undefined,
+            onLoadError
+          );
+        })
+        .catch(onLoadError);
     } else {
       setError(`Unsupported 3D format: ${ext}`);
+      setErrorHint('Supported formats: .glb, .gltf, .obj, .stl, .fbx, .ply');
       setLoading(false);
     }
+
+    const renderCtrl = createOnDemandRenderController(true);
+    const clock = new THREE.Clock();
+    let rafId = 0;
+    let animUiAcc = 0;
+    let perfFrames = 0;
+    let perfWorkMsAcc = 0;
+    let perfWindowStart = performance.now();
+    let glErrorChecked = false;
+
+    const pushStageMetrics = (idle: boolean, fps: number, frameMs: number) => {
+      const info = renderer.info;
+      if (showPerfHudRef.current) {
+        setPerfHud({
+          fps: idle ? 0 : fps,
+          frameMs: idle ? 0 : frameMs,
+          drawCalls: info.render.calls,
+          triangles: info.render.triangles,
+          geometries: info.memory.geometries,
+          textures: info.memory.textures,
+          vramBytes: estimatedVramBytes,
+          idle,
+        });
+      }
+      resourceMonitorStore.reportUiTab('stage', {
+        avgFrameMs: idle ? 0 : frameMs,
+        gpuDrawCalls: info.render.calls,
+        gpuTriangles: info.render.triangles,
+        gpuGeometries: info.memory.geometries,
+        gpuTextures: info.memory.textures,
+        estimatedVramBytes,
+        activeRafCount: idle ? 0 : 1,
+      });
+    };
+
+    const scheduleNextFrame = () => {
+      if (disposed || rafId !== 0 || contextLost) return;
+      rafId = window.requestAnimationFrame(animate);
+    };
+
+    requestRenderFn = (dampingFrames = 2) => {
+      if (disposed || contextLost) return;
+      renderCtrl.markDirty(dampingFrames);
+      scheduleNextFrame();
+    };
 
     const resizeObserver = new ResizeObserver((entries) => {
       if (disposed) return;
@@ -1776,17 +1907,38 @@ export function GameModelViewer({
         composer.setSize(rect.width, rect.height);
         bloomPass?.resolution.set(rect.width, rect.height);
       }
+      requestRenderFn(2);
     });
     resizeObserver.observe(container);
 
-    const clock = new THREE.Clock();
-    let rafId = 0;
-    let animUiAcc = 0;
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        requestRenderFn(2);
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
+
     const animate = () => {
-      if (disposed) return;
-      rafId = window.requestAnimationFrame(animate);
+      rafId = 0;
+      if (disposed || contextLost) return;
+      const hasActiveAnim = Boolean(mixer && stateRef.current.playingAnim && clips.length > 0);
+      const isHidden = typeof document !== 'undefined' ? document.hidden : false;
+      const shouldRender = renderCtrl.shouldRenderFrame({
+        hasActiveAnimation: hasActiveAnim,
+        autoRotate: stateRef.current.autoRotate,
+        recording: stateRef.current.recording,
+        documentHidden: isHidden,
+      });
+      if (!shouldRender) {
+        pushStageMetrics(true, 0, 0);
+        return;
+      }
+
+      const frameStart = performance.now();
       const dt = Math.min(clock.getDelta(), 0.1);
-      if (mixer && stateRef.current.playingAnim) {
+      if (hasActiveAnim && mixer) {
         mixer.update(dt * stateRef.current.animSpeed);
         if (currentAction) {
           animUiAcc += dt;
@@ -1799,20 +1951,69 @@ export function GameModelViewer({
       }
       controls.update();
       renderFrame();
+      renderCtrl.consumeFrame();
+
+      if (!glErrorChecked && loadedRoot) {
+        glErrorChecked = true;
+        const glErr = checkWebGlError(renderer);
+        if (glErr) {
+          setError(glErr);
+          setErrorHint('Try disabling Bloom or clicking Reload.');
+        }
+      }
+
+      const frameWork = performance.now() - frameStart;
+      perfFrames += 1;
+      perfWorkMsAcc += frameWork;
+      const now = performance.now();
+      const windowElapsed = now - perfWindowStart;
+      if (windowElapsed >= 500) {
+        const fps = Math.round((perfFrames * 1000) / windowElapsed);
+        const avgMs = Number((perfWorkMsAcc / Math.max(1, perfFrames)).toFixed(2));
+        pushStageMetrics(false, fps, avgMs);
+        perfFrames = 0;
+        perfWorkMsAcc = 0;
+        perfWindowStart = now;
+      }
+
+      // Continue rAF ONLY if another frame is needed; otherwise go completely idle!
+      if (
+        renderCtrl.shouldRenderFrame({
+          hasActiveAnimation: hasActiveAnim,
+          autoRotate: stateRef.current.autoRotate,
+          recording: stateRef.current.recording,
+          documentHidden: isHidden,
+        })
+      ) {
+        scheduleNextFrame();
+      } else {
+        pushStageMetrics(true, 0, Number(frameWork.toFixed(2)));
+      }
     };
-    animate();
+    scheduleNextFrame();
 
     return () => {
       disposed = true;
       sceneApiRef.current = null;
       window.cancelAnimationFrame(rafId);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        try {
+          mediaRecorderRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
       resizeObserver.disconnect();
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
       controls.removeEventListener('change', onControlsChange);
+      controls.removeEventListener('start', onControlsStart);
+      controls.removeEventListener('end', onControlsEnd);
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
-      if (dracoLoader) dracoLoader.dispose();
-      if (ktx2Loader) ktx2Loader.dispose();
+      renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
       clearMeasurement();
       scene.remove(measureGroup);
       measureDotGeo.dispose();
@@ -1824,22 +2025,25 @@ export function GameModelViewer({
       for (const [mesh, origMat] of originalMaterials.entries()) {
         mesh.material = origMat;
       }
+      originalMaterials.clear();
       for (const overlay of wireOverlays) {
         overlay.geometry.dispose();
       }
+      wireOverlays.length = 0;
       if (vertexNormalsHelper) {
         scene.remove(vertexNormalsHelper);
-        vertexNormalsHelper.geometry.dispose();
-        (vertexNormalsHelper.material as THREE.Material).dispose();
+        disposeHelperObject(vertexNormalsHelper);
         vertexNormalsHelper = null;
       }
       if (boxHelper) {
         scene.remove(boxHelper);
-        boxHelper.geometry.dispose();
+        disposeHelperObject(boxHelper);
+        boxHelper = null;
       }
       if (skeletonHelper) {
         scene.remove(skeletonHelper);
-        skeletonHelper.geometry.dispose();
+        disposeHelperObject(skeletonHelper);
+        skeletonHelper = null;
       }
       while (colliderOverlayGroup.children.length > 0) {
         const ch = colliderOverlayGroup.children[0] as THREE.LineSegments;
@@ -1853,10 +2057,11 @@ export function GameModelViewer({
       }
       originalMaterialSides.clear();
       scene.remove(scaleRefGroup);
-      disposeObject3D(scaleRefGroup);
+      disposeObject3DDeterministic(scaleRefGroup);
       if (loadedRoot) {
         scene.remove(loadedRoot);
-        disposeObject3D(loadedRoot);
+        disposeObject3DDeterministic(loadedRoot);
+        loadedRoot = null;
       }
       for (const cachedMat of channelOverrideCache.values()) {
         cachedMat.dispose();
@@ -1867,17 +2072,26 @@ export function GameModelViewer({
       uvMat.dispose();
       uvTexture.dispose();
       wireOverlayMat.dispose();
-      gridHelper.geometry.dispose();
-      axesHelper.geometry.dispose();
+      disposeHelperObject(gridHelper);
+      disposeHelperObject(axesHelper);
       disposeComposer();
       envTarget.dispose();
       pmrem.dispose();
       renderer.dispose();
+      resourceMonitorStore.reportUiTab('stage', {
+        avgFrameMs: 0,
+        gpuDrawCalls: 0,
+        gpuTriangles: 0,
+        gpuGeometries: 0,
+        gpuTextures: 0,
+        estimatedVramBytes: 0,
+        activeRafCount: 0,
+      });
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);
       }
     };
-  }, [src, rawSource, isLocalFile, filename, extension, reloadNonce]);
+  }, [src, rawSource, isLocalFile, filename, extension, reloadNonce, retryNonce]);
 
   const cycleLighting = () => {
     const order: LightingPreset[] = ['studio', 'harbor-day', 'sunset', 'night', 'unlit'];
@@ -2021,6 +2235,11 @@ export function GameModelViewer({
     else if (k === '5') sceneApiRef.current?.setCameraPreset('top');
     else if (k === 'r') sceneApiRef.current?.setCameraPreset('hero');
     else if (k === 'w') setShadingMode((m) => (m === 'wire-overlay' ? 'pbr' : 'wire-overlay'));
+    else if (k === 'c') setShowColliders((v) => !v);
+    else if (k === 'f') setEnforceFrontSide((v) => !v);
+    else if (k === 'b') setBloomEnabled((v) => !v);
+    else if (k === 'p') setShowPerfHud((v) => !v);
+    else if (k === 'q' && e.shiftKey) void handleRunVisualQa();
     else if (k === 'o') setOrthoMode((o) => !o);
     else if (k === ' ' && clipNames.length > 0) {
       e.preventDefault();
@@ -2068,12 +2287,29 @@ export function GameModelViewer({
 
         {/* Error Overlay */}
         {error && !loading && (
-          <div className="absolute inset-0 bg-[#07090E]/92 flex flex-col items-center justify-center gap-2 p-5 text-center">
+          <div
+            role="alert"
+            data-testid="game-model-error"
+            className="absolute inset-0 bg-[#07090E]/94 flex flex-col items-center justify-center gap-2 p-5 text-center"
+          >
             <Box className="w-6 h-6 text-rose-400/80" />
-            <span className="font-mono text-xs text-zinc-200">{filename}</span>
-            <span className="font-mono text-[10.5px] text-rose-300/90 max-w-[280px] break-words">
+            <span className="font-mono text-xs text-zinc-100">{filename}</span>
+            <span className="font-mono text-[10.5px] text-rose-300/95 max-w-[300px] break-words">
               {error}
             </span>
+            {errorHint && (
+              <span className="font-mono text-[9.5px] text-zinc-400 max-w-[300px] break-words">
+                {errorHint}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => setRetryNonce((n) => n + 1)}
+              className="mt-1 h-7 px-3 rounded-lg border border-white/15 bg-white/[0.06] hover:bg-white/[0.12] font-mono text-[10.5px] text-zinc-100 inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <RefreshCw className="w-3 h-3" />
+              <span>Reload Viewport</span>
+            </button>
           </div>
         )}
 
@@ -2143,6 +2379,31 @@ export function GameModelViewer({
           </div>
         )}
 
+        {/* Toggleable Live WebGL2 Perf HUD (P) */}
+        {showPerfHud && !loading && !error && (
+          <div
+            data-testid="game-model-perf-hud"
+            className="absolute bottom-2 left-2 z-10 px-2 py-1.5 rounded-lg bg-black/82 border border-emerald-400/30 font-mono text-[9.5px] text-zinc-200 tabular-nums pointer-events-none space-y-0.5"
+          >
+            <div className="flex items-center gap-2">
+              <span className={perfHud?.idle ? 'text-zinc-400' : 'text-emerald-300'}>
+                {perfHud?.idle ? 'IDLE (0 FPS)' : `${perfHud?.fps ?? 0} FPS · ${perfHud?.frameMs ?? 0}ms`}
+              </span>
+              <span className="text-zinc-500">|</span>
+              <span>{perfHud?.drawCalls ?? 0} dc</span>
+              <span className="text-zinc-500">|</span>
+              <span>{formatCompactCount(perfHud?.triangles ?? 0)} tris</span>
+            </div>
+            <div className="flex items-center gap-2 text-zinc-400">
+              <span>{perfHud?.geometries ?? 0} geos</span>
+              <span>·</span>
+              <span>{perfHud?.textures ?? 0} tex</span>
+              <span>·</span>
+              <span>VRAM ~{formatBytesCompact(perfHud?.vramBytes ?? 0)}</span>
+            </div>
+          </div>
+        )}
+
         {/* Top-Right Camera Presets */}
         {!loading && !error && (
           <div className="absolute top-2 right-2 z-10 flex items-center gap-1">
@@ -2157,6 +2418,20 @@ export function GameModelViewer({
                 {preset === 'hero' ? '3/4' : preset}
               </button>
             ))}
+            <button
+              type="button"
+              data-testid="game-model-perf-toggle"
+              onClick={() => setShowPerfHud((v) => !v)}
+              aria-pressed={showPerfHud}
+              title="Toggle Live WebGL Perf HUD (P)"
+              className={`px-1.5 py-0.5 rounded border font-mono text-[9.5px] uppercase transition-colors cursor-pointer ${
+                showPerfHud
+                  ? 'bg-emerald-500/25 border-emerald-400/55 text-emerald-100'
+                  : 'bg-black/68 hover:bg-black/90 border-white/12 text-zinc-300 hover:text-white'
+              }`}
+            >
+              Perf
+            </button>
             <button
               type="button"
               data-testid="game-model-ortho-toggle"
