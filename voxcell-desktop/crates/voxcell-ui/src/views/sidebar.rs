@@ -199,7 +199,7 @@ pub fn render_sidebar(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppSt
                 )
                 .child(
                     text(state.ui_config.workspace_title.clone())
-                        .font(TextStyle::new(11.5, 700.0).tracking(0.8).mono())
+                        .font(TextStyle::new(11.5 * theme.font_scale, 700.0).tracking(0.8).mono())
                         .color(theme.text),
                 ),
         )
@@ -218,7 +218,8 @@ pub fn render_sidebar(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppSt
                             };
                             s.pending_commands.push(UiCommand::PersistUiConfig);
                         })
-                        .build(k),
+                        .build(k)
+                        .label("Swap sidebar side"),
                 )
                 .child(
                     Button::new("Hide")
@@ -228,7 +229,8 @@ pub fn render_sidebar(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppSt
                             s.ui_config.sidebar_collapsed = true;
                             s.pending_commands.push(UiCommand::PersistUiConfig);
                         })
-                        .build(k),
+                        .build(k)
+                        .label("Collapse sidebar"),
                 )
                 .child(
                     Button::new("+ New")
@@ -259,10 +261,11 @@ pub fn render_sidebar(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppSt
         .key("sidebar-avatar-hit")
         // Uphill a11y: the pressable portrait must carry an accessible name
         // (rune El::label -> AccessKit name, same API as settings.rs controls).
+        .role("button")
         .label("Cycle companion mood")
         .w(72.0)
         .h(66.0)
-        .radius(8.0)
+        .radius(theme.radius_control.min(8.0))
         .fill(theme.bg.alpha(0.92))
         .border(1.0, tone_color.alpha(0.35))
         .on_press(|s: &mut AppState| {
@@ -306,7 +309,7 @@ pub fn render_sidebar(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppSt
                 .justify_between()
                 .child(
                     text(label)
-                        .font(TextStyle::new(10.0, 500.0).lh(12.0).mono())
+                        .font(TextStyle::new(10.0 * theme.font_scale, 500.0).lh(12.0 * theme.font_scale).mono())
                         .color(theme.accent),
                 )
                 .child(bars),
@@ -324,7 +327,7 @@ pub fn render_sidebar(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppSt
         }
         Some(
             text(label)
-                .font(TextStyle::new(10.0, 500.0).lh(12.0).mono())
+                .font(TextStyle::new(10.0 * theme.font_scale, 500.0).lh(12.0 * theme.font_scale).mono())
                 .color(theme.amber),
         )
     } else {
@@ -336,6 +339,8 @@ pub fn render_sidebar(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppSt
         .grow(1.0)
         .min_w(0.0)
         .gap(4.0)
+        .role("button")
+        .label("Open operations queue")
         .on_press(|s: &mut AppState| s.active_view = ActiveView::Queue)
         .child(
             row()
@@ -348,7 +353,7 @@ pub fn render_sidebar(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppSt
                 .gap(2.0)
                 .child(
                     text("Hermes Agent")
-                        .font(TextStyle::new(13.0, 600.0).lh(17.0))
+                        .font(TextStyle::new(13.0 * theme.font_scale, 600.0).lh(17.0 * theme.font_scale))
                         .color(theme.text),
                 )
                 .child(
@@ -357,7 +362,7 @@ pub fn render_sidebar(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppSt
                         .items_center()
                         .px(6.0)
                         .py(2.0)
-                        .radius(4.0)
+                        .radius(theme.radius_control.min(4.0))
                         .fill(tone_color.alpha(0.16))
                         .border(0.5, tone_color.alpha(0.45))
                         .child(el().w(5.0).h(5.0).radius(2.5).fill(tone_color))
@@ -367,14 +372,14 @@ pub fn render_sidebar(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppSt
                             // slate token accent.soft (#CBD5E1); the dot + chip
                             // tint keep the semantic work tone.
                             text(char_pres.status_label.clone())
-                                .font(TextStyle::new(10.0, 600.0).lh(12.0).mono())
+                                .font(TextStyle::new(10.0 * theme.font_scale, 600.0).lh(12.0 * theme.font_scale).mono())
                                 .color(theme.accent_soft),
                         ),
                 ),
         )
         .child(
             text(gateway_line)
-                .font(TextStyle::new(11.0, 400.0).lh(14.0))
+                .font(TextStyle::new(11.0 * theme.font_scale, 400.0).lh(14.0 * theme.font_scale))
                 .color(theme.text_muted),
         );
     if let Some(t) = telemetry {
@@ -386,7 +391,7 @@ pub fn render_sidebar(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppSt
         .w_full()
         .gap(10.0)
         .padding(10.0)
-        .radius(10.0)
+        .radius(theme.radius_card.min(12.0))
         .fill(theme.card_fill)
         .border(1.0, tone_color.alpha(0.28))
         .on_pointer_move_local(move |s: &mut AppState, ev, _tx| {
@@ -420,9 +425,11 @@ pub fn render_sidebar(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppSt
                 .w_full()
                 .gap(5.0)
                 .padding(8.0)
-                .radius(6.0)
+                .radius(theme.radius_control.min(6.0))
                 .fill(theme.bg.alpha(0.68))
                 .border(0.5, theme.amber.alpha(0.32))
+                .role("button")
+                .label(format!("Open active task {title}"))
                 .on_press(move |s: &mut AppState| {
                     select_sidebar_channel(s, &task_channel);
                 })
@@ -433,7 +440,7 @@ pub fn render_sidebar(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppSt
                         .items_center()
                         .child(
                             text(title)
-                                .font(TextStyle::new(11.5, 600.0).lh(15.0))
+                                .font(TextStyle::new(11.5 * theme.font_scale, 600.0).lh(15.0 * theme.font_scale))
                                 .color(theme.text),
                         )
                         .child(
@@ -462,18 +469,20 @@ pub fn render_sidebar(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppSt
                 .items_center()
                 .gap(6.0)
                 .padding(8.0)
-                .radius(6.0)
+                .radius(theme.radius_control.min(6.0))
                 .fill(theme.amber.alpha(0.06))
                 .border(0.5, theme.amber.alpha(0.30))
+                .role("button")
+                .label(format!("Review pending approval in Queue for {}", req.channel_id))
                 .on_press(|s: &mut AppState| s.active_view = ActiveView::Queue)
                 .child(
                     text(format!("Review in Queue · #{}", req.channel_id))
-                        .font(TextStyle::new(10.0, 500.0).lh(12.0).mono())
+                        .font(TextStyle::new(10.0 * theme.font_scale, 500.0).lh(12.0 * theme.font_scale).mono())
                         .color(theme.amber.alpha(0.9)),
                 )
                 .child(
                     text("Open →")
-                        .font(TextStyle::new(10.0, 600.0).lh(12.0).mono())
+                        .font(TextStyle::new(10.0 * theme.font_scale, 600.0).lh(12.0 * theme.font_scale).mono())
                         .color(theme.amber),
                 ),
         );
@@ -492,7 +501,7 @@ pub fn render_sidebar(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppSt
             .w_full()
             .gap(8.0)
             .padding(10.0)
-            .radius(8.0)
+            .radius(theme.radius_card.min(10.0))
             .fill(theme.amber.alpha(0.11))
             .border(1.0, theme.amber.alpha(0.42))
             .child(
@@ -502,7 +511,7 @@ pub fn render_sidebar(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppSt
                     .items_center()
                     .child(
                         text("NEEDS ATTENTION")
-                            .font(TextStyle::new(10.0, 700.0).tracking(0.7).mono())
+                            .font(TextStyle::new(10.0 * theme.font_scale, 700.0).tracking(0.7).mono())
                             .color(theme.amber),
                     )
                     .child(
@@ -513,7 +522,7 @@ pub fn render_sidebar(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppSt
             )
             .child(
                 text(req.title.clone())
-                    .font(TextStyle::new(12.5, 600.0).lh(16.0))
+                    .font(TextStyle::new(12.5 * theme.font_scale, 600.0).lh(16.0 * theme.font_scale))
                     .color(theme.text),
             )
             .child(
@@ -565,8 +574,10 @@ pub fn render_sidebar(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppSt
                     .gap(6.0)
                     .items_center()
                     .padding(6.0)
-                    .radius(6.0)
+                    .radius(theme.radius_control.min(6.0))
                     .fill(theme.bg.alpha(0.35))
+                    .role("button")
+                    .label(format!("Review approval {}", extra.title))
                     .on_press(|s: &mut AppState| s.active_view = ActiveView::Queue)
                     .child(el().w(5.0).h(5.0).radius(2.5).fill(theme.amber))
                     .child(
@@ -576,12 +587,12 @@ pub fn render_sidebar(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppSt
                             .gap(1.0)
                             .child(
                                 text(extra.title.clone())
-                                    .font(TextStyle::new(11.5, 500.0).lh(14.0))
+                                    .font(TextStyle::new(11.5 * theme.font_scale, 500.0).lh(14.0 * theme.font_scale))
                                     .color(theme.text),
                             )
                             .child(
                                 text(format!("Approval · #{}", extra.channel_id))
-                                    .font(TextStyle::new(10.0, 400.0).lh(12.0).mono())
+                                    .font(TextStyle::new(10.0 * theme.font_scale, 400.0).lh(12.0 * theme.font_scale).mono())
                                     .color(theme.amber.alpha(0.75)),
                             ),
                     ),
@@ -593,6 +604,8 @@ pub fn render_sidebar(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppSt
                     .key("sidebar-attention-more")
                     .w_full()
                     .padding(4.0)
+                    .role("button")
+                    .label("View all pending approvals in Queue")
                     .on_press(|s: &mut AppState| s.active_view = ActiveView::Queue)
                     .child(
                         text(format!("+{} more in Queue", pending_approvals.len() - 3))
@@ -642,7 +655,9 @@ pub fn render_sidebar(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppSt
                     s.session_scope = SessionScopeTab::Sessions;
                     s.search_edit.clear();
                 })
-                .build(k),
+                .build(k)
+                .role("tab")
+                .checked(state.session_scope == SessionScopeTab::Sessions),
         )
         .child(
             Button::new(format!("Gateway ({})", filtered.external_count))
@@ -656,7 +671,9 @@ pub fn render_sidebar(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppSt
                     s.session_scope = SessionScopeTab::Gateway;
                     s.search_edit.clear();
                 })
-                .build(k),
+                .build(k)
+                .role("tab")
+                .checked(state.session_scope == SessionScopeTab::Gateway),
         );
 
     let search_bar = TextInput::new(&state.search_edit)
@@ -679,13 +696,13 @@ pub fn render_sidebar(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppSt
         session_list = session_list.child(
             col()
                 .padding(12.0)
-                .radius(8.0)
+                .radius(theme.radius_card.min(10.0))
                 .fill(theme.bg.alpha(0.45))
                 .border(0.5, theme.border)
                 .gap(4.0)
                 .child(
                     text("No sessions matching filter")
-                        .font(TextStyle::new(12.0, 500.0))
+                        .font(TextStyle::new(12.0 * theme.font_scale, 500.0))
                         .color(theme.text_muted),
                 )
                 .child(
@@ -736,7 +753,7 @@ pub fn render_sidebar(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppSt
                 )
                 .child(
                     text(entry.display_title.clone())
-                        .font(TextStyle::new(12.5, if is_active { 600.0 } else { 500.0 }).lh(16.0))
+                        .font(TextStyle::new(12.5 * theme.font_scale, if is_active { 600.0 } else { 500.0 }).lh(16.0 * theme.font_scale))
                         .color(if is_active { theme.text } else { theme.text_muted }),
                 );
             if let Some(p) = &profile {
@@ -745,12 +762,12 @@ pub fn render_sidebar(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppSt
                         .key(format!("profile-badge-{ch_id}"))
                         .px(4.0)
                         .py(1.0)
-                        .radius(3.0)
+                        .radius(theme.radius_control.min(4.0))
                         .fill(theme.accent.alpha(0.14))
                         .border(0.5, theme.accent.alpha(0.40))
                         .child(
                             text(format!("@{p}"))
-                                .font(TextStyle::new(9.5, 600.0).lh(11.0).mono())
+                                .font(TextStyle::new(9.5 * theme.font_scale, 600.0).lh(11.0 * theme.font_scale).mono())
                                 .color(theme.accent),
                         ),
                 );
@@ -775,7 +792,7 @@ pub fn render_sidebar(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppSt
             if let Some((label, color)) = right_label {
                 title_row = title_row.child(
                     text(label)
-                        .font(TextStyle::new(10.0, 500.0).lh(12.0).mono())
+                        .font(TextStyle::new(10.0 * theme.font_scale, 500.0).lh(12.0 * theme.font_scale).mono())
                         .color(color),
                 );
             }
@@ -793,12 +810,15 @@ pub fn render_sidebar(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppSt
                 .key(format!("session-row-{ch_id}"))
                 .w_full()
                 .padding(8.0)
-                .radius(7.0)
+                .radius(theme.radius_control.min(8.0))
                 .fill(bg_c)
                 .border(0.75, border_c)
                 .items_center()
                 .justify_between()
                 .gap(6.0)
+                .role("button")
+                .checked(is_active)
+                .label(format!("Open session {}", entry.display_title))
                 .on_press(move |s: &mut AppState| {
                     // Gateway-history rows adopt into a local channel on first
                     // click so Thread/Canvas can address them.
@@ -829,7 +849,7 @@ pub fn render_sidebar(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppSt
                         .child(title_row)
                         .child(
                             text(metadata)
-                                .font(TextStyle::new(10.5, 400.0).lh(13.0).mono())
+                                .font(TextStyle::new(10.5 * theme.font_scale, 400.0).lh(13.0 * theme.font_scale).mono())
                                 .color(if entry.has_active_work {
                                     theme.amber.alpha(0.85)
                                 } else if is_active {
@@ -855,7 +875,8 @@ pub fn render_sidebar(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppSt
                             s.pending_commands
                                 .push(UiCommand::DismissChannel(ch_id_dismiss.clone()));
                         })
-                        .build(k),
+                        .build(k)
+                        .label(format!("Dismiss session {}", entry.display_title)),
                 );
             }
 
@@ -893,7 +914,9 @@ pub fn render_sidebar(state: &AppState, theme: &VoxcellTheme, _cx: &mut Cx<AppSt
                 s.phone_widget_open = next;
                 s.pending_commands.push(UiCommand::TogglePhoneWindow(next));
             })
-            .build(k),
+            .build(k)
+            .checked(state.phone_widget_open)
+            .label("Toggle Phone HUD"),
         );
 
     let mut root = col()
