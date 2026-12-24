@@ -96,7 +96,8 @@ fn stepper_row(
                 .control_size(ControlSize::Mini)
                 .on_press(on_minus)
                 .build(k)
-                .key(minus_key),
+                .key(minus_key)
+                .label(format!("Decrease {}", label.trim_end_matches(':'))),
         )
         .child(
             text(readout)
@@ -110,7 +111,8 @@ fn stepper_row(
                 .control_size(ControlSize::Mini)
                 .on_press(on_plus)
                 .build(k)
-                .key(plus_key),
+                .key(plus_key)
+                .label(format!("Increase {}", label.trim_end_matches(':'))),
         )
 }
 
@@ -353,6 +355,7 @@ fn render_studio_section(state: &AppState, theme: &VoxcellTheme) -> El {
             })
             .build(k)
             .key(format!("ui-preset-{}", preset.id))
+            .checked(active)
             .description(preset.subtitle);
         if i < 4 {
             preset_row_1 = preset_row_1.child(btn);
@@ -387,7 +390,8 @@ fn render_studio_section(state: &AppState, theme: &VoxcellTheme) -> El {
                 }));
             })
             .build(k)
-            .key(format!("dot-profile-{id}")),
+            .key(format!("dot-profile-{id}"))
+            .checked(active),
         );
     }
 
@@ -429,7 +433,8 @@ fn render_studio_section(state: &AppState, theme: &VoxcellTheme) -> El {
                     s.settings_apply_json_patch(&serde_json::json!({ "horizonStyle": id }));
                 })
                 .build(k)
-                .key(format!("horizon-mode-{id}")),
+                .key(format!("horizon-mode-{id}"))
+                .checked(active),
         );
     }
 
@@ -554,7 +559,8 @@ fn render_backdrop_section(state: &AppState, theme: &VoxcellTheme) -> El {
                 s.pending_commands.push(UiCommand::PersistBackgroundSettings);
             })
             .build(k)
-            .key(format!("bg-preset-{}", preset.web_id()));
+            .key(format!("bg-preset-{}", preset.web_id()))
+            .checked(active);
         if i < 4 {
             bg_row_1 = bg_row_1.child(btn);
         } else {
@@ -755,7 +761,7 @@ fn render_vault_section(state: &AppState, theme: &VoxcellTheme) -> El {
                         .child(text(meta).font(theme.mono_sm).color(theme.text_faint)),
                 )
                 .child(
-                    el().px(6.0).py(2.0).radius(6.0)
+                    el().px(6.0).py(2.0).radius(theme.radius_control.min(6.0))
                         .fill(theme.glass_fill)
                         .border(1.0, theme.border_subtle)
                         .child(
@@ -803,7 +809,7 @@ fn render_update_section(state: &AppState, theme: &VoxcellTheme) -> El {
         let mut chips = row().gap(4.0).items_center();
         for (i, cat) in receipt.preserved_categories.iter().enumerate() {
             chips = chips.child(
-                el().px(6.0).py(2.0).radius(6.0)
+                el().px(6.0).py(2.0).radius(theme.radius_control.min(6.0))
                     .fill(theme.glass_fill)
                     .border(1.0, theme.border_subtle)
                     .child(
@@ -905,7 +911,7 @@ fn render_update_section(state: &AppState, theme: &VoxcellTheme) -> El {
                         .color(theme.text),
                 )
                 .child(
-                    el().px(6.0).py(2.0).radius(6.0)
+                    el().px(6.0).py(2.0).radius(theme.radius_control.min(6.0))
                         .fill(theme.glass_fill)
                         .border(1.0, theme.border_subtle)
                         .child(
@@ -916,7 +922,7 @@ fn render_update_section(state: &AppState, theme: &VoxcellTheme) -> El {
                         ),
                 )
                 .child(
-                    el().px(6.0).py(2.0).radius(6.0)
+                    el().px(6.0).py(2.0).radius(theme.radius_control.min(6.0))
                         .fill(if available {
                             theme.semantic_working.alpha(0.15)
                         } else {
@@ -962,7 +968,7 @@ fn render_update_section(state: &AppState, theme: &VoxcellTheme) -> El {
         }
         card = card.child(
             el().key("update-release-row").w_full().px(8.0).py(6.0)
-                .radius(8.0)
+                .radius(theme.radius_control.min(8.0))
                 .fill(theme.glass_fill)
                 .border(1.0, theme.border_subtle)
                 .child(release_row),
@@ -974,7 +980,7 @@ fn render_update_section(state: &AppState, theme: &VoxcellTheme) -> El {
             .and_then(|s| s.dirty_reason.as_deref())
             .unwrap_or("local edits");
         card = card.child(
-            el().key("update-dirty-banner").w_full().px(8.0).py(6.0).radius(8.0)
+            el().key("update-dirty-banner").w_full().px(8.0).py(6.0).radius(theme.radius_control.min(8.0))
                 .fill(theme.semantic_working.alpha(0.07))
                 .border(1.0, theme.semantic_working.alpha(0.25))
                 .child(
@@ -993,7 +999,7 @@ fn render_update_section(state: &AppState, theme: &VoxcellTheme) -> El {
         .or_else(|| status.and_then(|s| s.upstream_error.as_deref()));
     if let Some(err) = error {
         card = card.child(
-            el().key("update-error-banner").w_full().px(8.0).py(6.0).radius(8.0)
+            el().key("update-error-banner").w_full().px(8.0).py(6.0).radius(theme.radius_control.min(8.0))
                 .fill(theme.semantic_error.alpha(0.09))
                 .border(1.0, theme.semantic_error.alpha(0.3))
                 .child(

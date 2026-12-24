@@ -155,8 +155,9 @@ pub fn render_canvas(state: &AppState, theme: &VoxcellTheme, cx: &mut Cx<AppStat
 
     // 1. Toolbar: formations, zoom controls, pin composer, add dot.
     let formation_btn = |label: &'static str, f: CanvasFormation, key: &'static str| {
+        let active = state.canvas_formation == f;
         Button::new(label)
-            .variant(if state.canvas_formation == f {
+            .variant(if active {
                 ButtonVariant::Submit
             } else {
                 ButtonVariant::Ghost
@@ -165,6 +166,8 @@ pub fn render_canvas(state: &AppState, theme: &VoxcellTheme, cx: &mut Cx<AppStat
             .on_press(move |s: &mut AppState| s.canvas_set_formation(f))
             .build(k)
             .key(key)
+            .checked(active)
+            .label(format!("{label} formation"))
     };
     let toolbar = row()
         .key("canvas-toolbar")
@@ -181,7 +184,7 @@ pub fn render_canvas(state: &AppState, theme: &VoxcellTheme, cx: &mut Cx<AppStat
                 left = left
                     .child(
                         text("Hermes Dots")
-                            .font(TextStyle::new(14.0, 700.0))
+                            .font(TextStyle::new(14.0 * theme.font_scale, 700.0))
                             .color(theme.text),
                     )
                     .child(
@@ -204,7 +207,8 @@ pub fn render_canvas(state: &AppState, theme: &VoxcellTheme, cx: &mut Cx<AppStat
                         .control_size(ControlSize::Small)
                         .on_press(|s: &mut AppState| s.canvas_zoom_step(-1))
                         .build(k)
-                        .key("canvas-zoom-out"),
+                        .key("canvas-zoom-out")
+                        .label("Zoom out canvas"),
                 )
                 .child(
                     text(format!("{}%", (zoom * 100.0).round() as i32))
@@ -218,7 +222,8 @@ pub fn render_canvas(state: &AppState, theme: &VoxcellTheme, cx: &mut Cx<AppStat
                         .control_size(ControlSize::Small)
                         .on_press(|s: &mut AppState| s.canvas_zoom_step(1))
                         .build(k)
-                        .key("canvas-zoom-in"),
+                        .key("canvas-zoom-in")
+                        .label("Zoom in canvas"),
                 )
                 .child(
                     Button::new("Reset view")
@@ -244,7 +249,9 @@ pub fn render_canvas(state: &AppState, theme: &VoxcellTheme, cx: &mut Cx<AppStat
                             s.canvas_pin_composer_open = !s.canvas_pin_composer_open;
                         })
                         .build(k)
-                        .key("canvas-pin-toggle"),
+                        .key("canvas-pin-toggle")
+                        .checked(state.canvas_pin_composer_open)
+                        .label("Toggle spatial pin composer"),
                 )
                 .child(
                     Button::new("+ Add Dot")
@@ -337,7 +344,7 @@ pub fn render_canvas(state: &AppState, theme: &VoxcellTheme, cx: &mut Cx<AppStat
                 .border(1.0, theme.border)
                 .child(
                     text("No spatial character nodes on Canvas yet")
-                        .font(TextStyle::new(14.0, 600.0))
+                        .font(TextStyle::new(14.0 * theme.font_scale, 600.0))
                         .color(theme.text),
                 )
                 .child(
@@ -375,6 +382,8 @@ pub fn render_canvas(state: &AppState, theme: &VoxcellTheme, cx: &mut Cx<AppStat
                     .radius(theme.radius_control)
                     .fill(theme.card_fill)
                     .border(0.75, theme.border_subtle)
+                    .role("button")
+                    .label(format!("Open pin {}", pin.title))
                     .on_press(move |s: &mut AppState| {
                         if let Some(ch) = linked.clone() {
                             s.active_channel_id = ch;
@@ -387,7 +396,7 @@ pub fn render_canvas(state: &AppState, theme: &VoxcellTheme, cx: &mut Cx<AppStat
                     )
                     .child(
                         text(pin.title.clone())
-                            .font(TextStyle::new(11.5, 600.0).lh(14.0))
+                            .font(TextStyle::new(11.5 * theme.font_scale, 600.0).lh(14.0 * theme.font_scale))
                             .color(theme.text),
                     ),
             );
@@ -442,6 +451,9 @@ pub fn render_canvas(state: &AppState, theme: &VoxcellTheme, cx: &mut Cx<AppStat
                     theme.surface.alpha(0.85)
                 })
                 .border(if selected || busy { 1.25 } else { 0.75 }, ring)
+                .role("button")
+                .checked(selected)
+                .label(format!("Select character dot {}", dot.label))
                 .on_press(move |s: &mut AppState| {
                     s.canvas_open_popover(&dot_id_press);
                 })
@@ -455,7 +467,7 @@ pub fn render_canvas(state: &AppState, theme: &VoxcellTheme, cx: &mut Cx<AppStat
                 .child(sprite)
                 .child(
                     text(dot.label.clone())
-                        .font(TextStyle::new(12.0 * zoom, 600.0).lh(15.0 * zoom))
+                        .font(TextStyle::new(12.0 * theme.font_scale * zoom, 600.0).lh(15.0 * theme.font_scale * zoom))
                         .color(theme.text),
                 )
                 .child(
@@ -526,7 +538,7 @@ pub fn render_canvas(state: &AppState, theme: &VoxcellTheme, cx: &mut Cx<AppStat
                             .items_center()
                             .child(
                                 text(dot.label.clone())
-                                    .font(TextStyle::new(13.0, 700.0))
+                                    .font(TextStyle::new(13.0 * theme.font_scale, 700.0))
                                     .color(theme.text),
                             )
                             .child(
@@ -535,7 +547,8 @@ pub fn render_canvas(state: &AppState, theme: &VoxcellTheme, cx: &mut Cx<AppStat
                                     .control_size(ControlSize::Mini)
                                     .on_press(|s: &mut AppState| s.canvas_close_popover())
                                     .build(k)
-                                    .key("canvas-popover-close"),
+                                    .key("canvas-popover-close")
+                                    .label("Close dot popover"),
                             ),
                     )
                     .child(
@@ -573,7 +586,9 @@ pub fn render_canvas(state: &AppState, theme: &VoxcellTheme, cx: &mut Cx<AppStat
                                     .control_size(ControlSize::Small)
                                     .on_press(|s: &mut AppState| s.canvas_toggle_voice())
                                     .build(k)
-                                    .key("canvas-popover-voice"),
+                                    .key("canvas-popover-voice")
+                                    .checked(mic)
+                                    .label("Toggle dot voice input"),
                             )
                             .child(
                                 Button::new("Open Thread")
@@ -611,8 +626,9 @@ pub fn render_canvas(state: &AppState, theme: &VoxcellTheme, cx: &mut Cx<AppStat
         // Pin composer (toolbar "Pin").
         if state.canvas_pin_composer_open {
             let kind_btn = |label: &'static str, kind: CanvasPinKind, key: &'static str| {
+                let active = state.canvas_pin_kind == kind;
                 Button::new(label)
-                    .variant(if state.canvas_pin_kind == kind {
+                    .variant(if active {
                         ButtonVariant::Submit
                     } else {
                         ButtonVariant::Neutral
@@ -621,6 +637,8 @@ pub fn render_canvas(state: &AppState, theme: &VoxcellTheme, cx: &mut Cx<AppStat
                     .on_press(move |s: &mut AppState| s.canvas_pin_kind = kind)
                     .build(k)
                     .key(key)
+                    .checked(active)
+                    .label(format!("Pin kind: {label}"))
             };
             field = field.child(
                 col()
@@ -696,7 +714,9 @@ pub fn render_canvas(state: &AppState, theme: &VoxcellTheme, cx: &mut Cx<AppStat
         .control_size(ControlSize::Small)
         .on_press(|s: &mut AppState| s.canvas_toggle_voice())
         .build(k)
-        .key("canvas-voice-toggle");
+        .key("canvas-voice-toggle")
+        .checked(mic)
+        .label("Toggle canvas voice input");
 
     let action_bar = if let Some(sel) = state
         .selected_dot_id
@@ -825,7 +845,9 @@ pub fn render_add_dot_dialog(
                     s.add_dot_shape = shape;
                     s.step_animations(0.016);
                 })
-                .build(k),
+                .build(k)
+                .checked(active)
+                .label(format!("Select {} shape", shape.label())),
         );
     }
 
@@ -841,7 +863,7 @@ pub fn render_add_dot_dialog(
                 .child(
                     el().w(96.0)
                         .h(96.0)
-                        .radius(10.0)
+                        .radius(theme.radius_control)
                         .fill(theme.bg)
                         .border(1.0, theme.border_strong)
                         .child(
