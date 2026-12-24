@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { ArrowUpRight, Box, ShieldCheck } from 'lucide-react';
 import { formatFileSize, type ChatAssetItem } from '../utils/threadAssets';
 
@@ -11,7 +12,7 @@ export interface GlbAssetCardProps {
  * Compact inline card for `.glb` / `.gltf` asset references in chat threads.
  * Opens the right-side Game Dev Stage directly on the selected asset via `onInspect`.
  */
-export function GlbAssetCard({ asset, sizeBytes, onInspect }: GlbAssetCardProps) {
+export const GlbAssetCard = memo(function GlbAssetCard({ asset, sizeBytes, onInspect }: GlbAssetCardProps) {
   const extLabel = asset.extension.replace('.', '').toUpperCase() || 'GLB';
   const formattedSize = formatFileSize(sizeBytes);
 
@@ -55,4 +56,4 @@ export function GlbAssetCard({ asset, sizeBytes, onInspect }: GlbAssetCardProps)
       </button>
     </div>
   );
-}
+});

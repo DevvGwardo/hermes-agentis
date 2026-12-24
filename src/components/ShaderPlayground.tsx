@@ -11,6 +11,7 @@ import {
   Download,
 } from 'lucide-react';
 import { buildShaderFixPrompt } from '../utils/gameStageTools';
+import { resourceMonitorStore } from '../utils/resourceMonitor';
 import {
   DEFAULT_VERTEX_SHADER,
   formatGlslCompileError,
@@ -53,6 +54,10 @@ export function ShaderPlayground({
 
   const playingRef = useRef(playing);
   playingRef.current = playing;
+  useEffect(() => {
+    const c = canvasRef.current as unknown as { __wakeShaderLoop?: () => void } | null;
+    c?.__wakeShaderLoop?.();
+  }, [playing, params, code]);
   const paramsRef = useRef(params);
   paramsRef.current = params;
   const mouseRef = useRef<[number, number]>([0.5, 0.5]);
@@ -88,30 +93,37 @@ export function ShaderPlayground({
     );
 
     let rafId = 0;
+    let disposed = false;
     let lastTs = performance.now();
     let fpsFrames = 0;
     let fpsWindowStart = lastTs;
+    let workMsAcc = 0;
 
     const renderFrame = (now: number) => {
-      rafId = window.requestAnimationFrame(renderFrame);
+      if (disposed) return;
+      if (typeof document !== 'undefined' && document.hidden) {
+        rafId = 0;
+        resourceMonitorStore.reportUiTab('shader', { activeRafCount: 0, avgFrameMs: 0 });
+        return;
+      }
+      const frameStart = performance.now();
       const dt = Math.min((now - lastTs) / 1000, 0.1);
       lastTs = now;
       fpsFrames += 1;
-      const elapsedMs = now - fpsWindowStart;
-      if (elapsedMs >= 500) {
-        const fps = Math.round((fpsFrames * 1000) / elapsedMs);
-        const ms = Number((elapsedMs / Math.max(1, fpsFrames)).toFixed(1));
-        setPerfHud({ fps, ms });
-        fpsFrames = 0;
-        fpsWindowStart = now;
-      }
       if (playingRef.current) {
         timeRef.current += dt;
       }
 
       const prog = programRef.current;
       const locs = uniformsRef.current;
-      if (!prog || !locs) return;
+      if (!prog || !locs) {
+        if (playingRef.current) {
+          rafId = window.requestAnimationFrame(renderFrame);
+        } else {
+          rafId = 0;
+        }
+        return;
+      }
 
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const w = Math.max(240, Math.round((canvas.clientWidth || 360) * dpr));
@@ -131,12 +143,67 @@ export function ShaderPlayground({
       if (locs.u_param3) gl.uniform1f(locs.u_param3, paramsRef.current[2]);
 
       gl.drawArrays(gl.TRIANGLES, 0, 6);
+
+      const frameWork = performance.now() - frameStart;
+      workMsAcc += frameWork;
+      const elapsedMs = now - fpsWindowStart;
+      if (elapsedMs >= 500) {
+        const fps = Math.round((fpsFrames * 1000) / elapsedMs);
+        const ms = Number((elapsedMs / Math.max(1, fpsFrames)).toFixed(1));
+        const avgWork = Number((workMsAcc / Math.max(1, fpsFrames)).toFixed(2));
+        setPerfHud({ fps, ms });
+        resourceMonitorStore.reportUiTab('shader', {
+          activeRafCount: playingRef.current ? 1 : 0,
+          avgFrameMs: avgWork,
+          gpuDrawCalls: 1,
+          gpuTriangles: 2,
+        });
+        fpsFrames = 0;
+        workMsAcc = 0;
+        fpsWindowStart = now;
+      }
+      if (playingRef.current) {
+        rafId = window.requestAnimationFrame(renderFrame);
+      } else {
+        rafId = 0;
+        resourceMonitorStore.reportUiTab('shader', { activeRafCount: 0, avgFrameMs: 0 });
+      }
     };
 
-    rafId = window.requestAnimationFrame(renderFrame);
+    const wakeLoop = () => {
+      if (disposed || rafId !== 0) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      lastTs = performance.now();
+      fpsWindowStart = lastTs;
+      fpsFrames = 0;
+      workMsAcc = 0;
+      rafId = window.requestAnimationFrame(renderFrame);
+    };
+
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && !document.hidden && playingRef.current) {
+        wakeLoop();
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibility);
+    }
+    (canvas as unknown as { __wakeShaderLoop?: () => void }).__wakeShaderLoop = wakeLoop;
+    wakeLoop();
 
     return () => {
+      disposed = true;
       window.cancelAnimationFrame(rafId);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibility);
+      }
+      delete (canvas as unknown as { __wakeShaderLoop?: () => void }).__wakeShaderLoop;
+      resourceMonitorStore.reportUiTab('shader', {
+        activeRafCount: 0,
+        avgFrameMs: 0,
+        gpuDrawCalls: 0,
+        gpuTriangles: 0,
+      });
       if (programRef.current) {
         gl.deleteProgram(programRef.current);
         programRef.current = null;

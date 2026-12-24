@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState, type ReactNode } from 'react';
+import { Fragment, memo, useMemo, useState, type ReactNode } from 'react';
 import {
   ArrowUpRight,
   Box,
@@ -128,7 +128,7 @@ function renderInlineTokens(tokens: InlineToken[], highlightQuery: string): Reac
   });
 }
 
-function InlineGameAssetStrip({
+const InlineGameAssetStrip = memo(function InlineGameAssetStrip({
   assets,
   onSelectAsset,
 }: {
@@ -200,9 +200,9 @@ function InlineGameAssetStrip({
       })}
     </div>
   );
-}
+});
 
-function CodeBlockCard({
+const CodeBlockCard = memo(function CodeBlockCard({
   language,
   code,
   highlightQuery,
@@ -404,9 +404,9 @@ function CodeBlockCard({
       </pre>
     </div>
   );
-}
+});
 
-export function ThreadMessageContent({
+export const ThreadMessageContent = memo(function ThreadMessageContent({
   text,
   entryId,
   animateDecode = false,
@@ -425,6 +425,23 @@ export function ThreadMessageContent({
     !isErrorDiagnostic &&
     (hasRichMarkdownSyntax(text) || cleanQuery.length > 0 || gameAssets.length > 0);
 
+  const { blocks, trailingImages } = useMemo(() => {
+    if (!useStructured) {
+      return { blocks: [] as ReturnType<typeof parseThreadMarkdown>, trailingImages: [] as ChatImageItem[] };
+    }
+    const parsedBlocks = parseThreadMarkdown(text);
+    const inlineImageKeys = new Set<string>();
+    for (const b of parsedBlocks) {
+      if (b.type === 'image-group') {
+        for (const img of b.images) inlineImageKeys.add(img.key);
+      }
+    }
+    return {
+      blocks: parsedBlocks,
+      trailingImages: extractMessageImages(text, inlineImageKeys),
+    };
+  }, [useStructured, text]);
+
   if (!useStructured) {
     return (
       <p
@@ -440,15 +457,6 @@ export function ThreadMessageContent({
       </p>
     );
   }
-
-  const blocks = parseThreadMarkdown(text);
-  const inlineImageKeys = new Set<string>();
-  for (const b of blocks) {
-    if (b.type === 'image-group') {
-      for (const img of b.images) inlineImageKeys.add(img.key);
-    }
-  }
-  const trailingImages = extractMessageImages(text, inlineImageKeys);
   let playablePreviewIdx = 0;
 
   return (
@@ -556,4 +564,4 @@ export function ThreadMessageContent({
       )}
     </div>
   );
-}
+});

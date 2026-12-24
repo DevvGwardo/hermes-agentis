@@ -2,6 +2,7 @@ pub mod canvas;
 pub mod cli;
 pub mod layout;
 pub mod motion;
+pub mod resource_monitor;
 pub mod sessions;
 pub mod sidebar_char;
 pub mod snapshot;

@@ -47,10 +47,34 @@ fn poll_app(state: &mut AppState, t_seconds: f64, tx: &mut Tx) -> bool {
     // P5 native-chrome: persist the settings toggle when it changes.
     persist_native_chrome_if_changed(state);
 
-    // Drive 60Hz character portrait, horizon FFT, and active task pulse
+    // Adaptive cadence: 30Hz (33ms) during active voice/thinking/tasks/canvas,
+    // 4Hz (250ms) when idle to cut idle CPU wakeups by ~87%.
     state.step_animations(dt);
-    tx.wake_after(std::time::Duration::from_millis(33));
+    tx.wake_after(std::time::Duration::from_millis(compute_poll_interval_ms(state)));
     true
+}
+
+/// Computes adaptive poll interval in milliseconds: 33ms when active motion,
+/// voice, thinking, or running tasks need smooth updates; 250ms when idle.
+fn compute_poll_interval_ms(state: &AppState) -> u64 {
+    let any_thinking = state.thinking_by_channel.values().any(|&v| v);
+    let any_running = state
+        .tasks
+        .iter()
+        .any(|t| t.status == voxcell_core::TaskLifecycleStatus::Running);
+    let voice_active = state.audio.is_speaking
+        || state.audio.is_listening
+        || state.voice.hands_free_vad
+        || state.phone_widget_open;
+    let active_stage = matches!(state.active_view, ActiveView::Home | ActiveView::Canvas);
+    if state.ui_config.reduced_motion && !voice_active && !any_thinking && !any_running {
+        return 350;
+    }
+    if voice_active || any_thinking || any_running || active_stage {
+        33
+    } else {
+        250
+    }
 }
 
 /// The chord character of a key event, if any: single-char `Key::Text` or the

@@ -38,6 +38,7 @@ import {
   summarizeChannelTaskActivity,
 } from '../utils/taskInsights';
 import { AsciiPortraitCanvas } from './AsciiPortraitCanvas';
+import { SidebarResourceMonitorStrip } from './ResourceMonitorBadge';
 import { StaggerItem, StatusPulse, getStaggerVars } from './ui';
 
 interface SidebarWorkspaceProps {
@@ -819,6 +820,9 @@ export function SidebarWorkspace({
           </>
         )}
       </div>
+
+      {/* Compact Per-Task & Per-Tab Resource Monitor (isolated store, zero re-renders) */}
+      <SidebarResourceMonitorStrip />
 
       {/* Quiet Navigation Footer: Quick Jump & Settings */}
       {(onOpenQuickJump || onOpenStudio) && (

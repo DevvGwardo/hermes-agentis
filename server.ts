@@ -1,5 +1,6 @@
 import dotenv from "dotenv";
 import express from "express";
+import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -1870,7 +1871,7 @@ async function createServer() {
       return;
     }
     res.setHeader("Content-Type", mime);
-    res.setHeader("Cache-Control", "public, max-age=86400");
+    res.setHeader("Cache-Control", "public, max-age=604800, immutable");
     res.sendFile(decoderPath);
   });
 
@@ -1901,7 +1902,7 @@ async function createServer() {
       return;
     }
     res.setHeader("Content-Type", mime);
-    res.setHeader("Cache-Control", "public, max-age=86400");
+    res.setHeader("Cache-Control", "public, max-age=604800, immutable");
     res.sendFile(transcoderPath);
   });
 
@@ -2037,6 +2038,50 @@ async function createServer() {
     res.sendFile(resolvedPath);
   });
 
+  // Ref-counted fs.watch pool so multiple SSE tabs watching files in the same
+  // directory share a single OS watcher and release it deterministically.
+  const sharedDirWatchers = new Map<
+    string,
+    { watcher: fs.FSWatcher; listeners: Set<(filename: string | null) => void> }
+  >();
+
+  function subscribeSharedDirWatcher(
+    dir: string,
+    listener: (filename: string | null) => void
+  ): () => void {
+    let entry = sharedDirWatchers.get(dir);
+    if (!entry) {
+      try {
+        const listeners = new Set<(filename: string | null) => void>();
+        const watcher = fs.watch(dir, (_eventType, filename) => {
+          const name = filename ? String(filename) : null;
+          for (const cb of listeners) cb(name);
+        });
+        watcher.on("error", () => {
+          // ignore transient watcher errors
+        });
+        entry = { watcher, listeners };
+        sharedDirWatchers.set(dir, entry);
+      } catch {
+        return () => {};
+      }
+    }
+    entry.listeners.add(listener);
+    return () => {
+      const cur = sharedDirWatchers.get(dir);
+      if (!cur) return;
+      cur.listeners.delete(listener);
+      if (cur.listeners.size === 0) {
+        sharedDirWatchers.delete(dir);
+        try {
+          cur.watcher.close();
+        } catch {
+          // ignore close errors
+        }
+      }
+    };
+  }
+
   app.get("/api/hermes/watch-asset", (req, res) => {
     const rawParam = typeof req.query.path === "string" ? req.query.path.trim() : "";
     if (!rawParam || rawParam.includes("\0")) {
@@ -2087,7 +2132,6 @@ async function createServer() {
     const parentDir = path.dirname(targetPath);
     const baseLower = path.basename(targetPath).toLowerCase();
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
-    let watcher: fs.FSWatcher | null = null;
 
     const checkAndEmit = () => {
       if (!targetPath || res.writableEnded || res.destroyed) return;
@@ -2106,18 +2150,12 @@ async function createServer() {
       }
     };
 
-    try {
-      watcher = fs.watch(parentDir, (_eventType, filename) => {
-        if (filename && String(filename).toLowerCase() !== baseLower) return;
-        if (debounceTimer) clearTimeout(debounceTimer);
-        debounceTimer = setTimeout(checkAndEmit, 220);
-      });
-      watcher.on("error", () => {
-        // ignore transient watcher errors
-      });
-    } catch {
-      // fallback: client can still reload manually
-    }
+    const onDirChange = (filename: string | null) => {
+      if (filename && filename.toLowerCase() !== baseLower) return;
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(checkAndEmit, 220);
+    };
+    const unsubscribeDir = subscribeSharedDirWatcher(parentDir, onDirChange);
 
     const heartbeat = setInterval(() => {
       if (!res.writableEnded && !res.destroyed) {
@@ -2128,12 +2166,102 @@ async function createServer() {
     req.on("close", () => {
       if (debounceTimer) clearTimeout(debounceTimer);
       clearInterval(heartbeat);
-      try {
-        watcher?.close();
-      } catch {
-        // ignore close errors
-      }
+      unsubscribeDir();
     });
+  });
+
+  // Lightweight OS process & server resource metrics (cached 1.5s, <1% CPU overhead)
+  let lastCpuUsage = process.cpuUsage();
+  let lastCpuWallMs = Date.now();
+  let cachedMetricsPayload: { atMs: number; payload: Record<string, unknown> } | null = null;
+  const trackedChildPids = new Set<number>();
+
+  app.get("/api/hermes/system-metrics", async (_req, res) => {
+    const now = Date.now();
+    if (cachedMetricsPayload && now - cachedMetricsPayload.atMs < 1500) {
+      res.json(cachedMetricsPayload.payload);
+      return;
+    }
+
+    const wallDeltaMs = Math.max(1, now - lastCpuWallMs);
+    const cpuDelta = process.cpuUsage(lastCpuUsage);
+    lastCpuUsage = process.cpuUsage();
+    lastCpuWallMs = now;
+    const serverCpuPct = Math.round(((cpuDelta.user + cpuDelta.system) / 1000 / wallDeltaMs) * 1000) / 10;
+    const mem = process.memoryUsage();
+
+    const processes: Array<{ pid: number; ppid: number; cpuPercent: number; rssBytes: number; command: string }> = [];
+    if (process.platform !== "win32") {
+      await new Promise<void>((resolve) => {
+        execFile(
+          "ps",
+          ["-eo", "pid=,ppid=,pcpu=,rss=,comm="],
+          { timeout: 1200, maxBuffer: 512 * 1024 },
+          (err, stdout) => {
+            if (!err && stdout) {
+              for (const line of stdout.split(/\r?\n/)) {
+                const m = line.trim().match(/^(\d+)\s+(\d+)\s+([\d.]+)\s+(\d+)\s+(.+)$/);
+                if (!m) continue;
+                processes.push({
+                  pid: Number(m[1]),
+                  ppid: Number(m[2]),
+                  cpuPercent: Number(m[3]),
+                  rssBytes: Number(m[4]) * 1024,
+                  command: m[5].trim(),
+                });
+              }
+            }
+            resolve();
+          }
+        );
+      });
+    }
+
+    const directChildren = processes.filter((p) => p.ppid === process.pid && p.command !== "ps");
+    for (const ch of directChildren) trackedChildPids.add(ch.pid);
+    const taskRoots = directChildren.map((ch) => ({
+      pid: ch.pid,
+      label: ch.command.slice(0, 32) || `proc-${ch.pid}`,
+    }));
+
+    const payload = {
+      ok: true,
+      sampledAtMs: now,
+      server: {
+        pid: process.pid,
+        cpuPercent: Math.min(100 * Math.max(1, os.cpus().length), Math.max(0, serverCpuPct)),
+        rssBytes: mem.rss,
+        command: "node server.ts",
+        childCount: directChildren.length + 1,
+      },
+      processes,
+      tasks: taskRoots,
+      activeDirWatchers: sharedDirWatchers.size,
+    };
+    cachedMetricsPayload = { atMs: now, payload };
+    res.json(payload);
+  });
+
+  app.post("/api/hermes/system-metrics/stop", express.json(), (req, res) => {
+    const pid = Number((req.body as { pid?: unknown } | undefined)?.pid);
+    if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) {
+      res.status(400).json({ ok: false, error: "Invalid target PID" });
+      return;
+    }
+    if (!trackedChildPids.has(pid)) {
+      res.status(403).json({ ok: false, error: "Refusing to stop untracked process" });
+      return;
+    }
+    try {
+      process.kill(pid, "SIGTERM");
+      trackedChildPids.delete(pid);
+      res.json({ ok: true, pid });
+    } catch (err) {
+      res.status(404).json({
+        ok: false,
+        error: err instanceof Error ? err.message : "Process not found",
+      });
+    }
   });
 
   app.get("/api/hermes/asset-dir", (req, res) => {

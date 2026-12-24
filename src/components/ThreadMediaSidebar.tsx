@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Box,
   Check,
@@ -57,11 +57,34 @@ import {
   TEXTURE_CHANNEL_MATRIX,
   type TextureChannelMode,
 } from '../utils/gameStageTools';
-import { AssetCompareView } from './AssetCompareView';
-import { AudioWaveformPlayer } from './AudioWaveformPlayer';
-import { GameModelViewer } from './GameModelViewer';
-import { ShaderPlayground } from './ShaderPlayground';
-import { SpriteSheetAnimator } from './SpriteSheetAnimator';
+import { resourceMonitorStore } from '../utils/resourceMonitor';
+import { UiTabResourcePill } from './ResourceMonitorBadge';
+import { StageErrorBoundary } from './StageErrorBoundary';
+
+const AssetCompareView = lazy(() =>
+  import('./AssetCompareView').then((m) => ({ default: m.AssetCompareView }))
+);
+const AudioWaveformPlayer = lazy(() =>
+  import('./AudioWaveformPlayer').then((m) => ({ default: m.AudioWaveformPlayer }))
+);
+const GameModelViewer = lazy(() =>
+  import('./GameModelViewer').then((m) => ({ default: m.GameModelViewer }))
+);
+const ShaderPlayground = lazy(() =>
+  import('./ShaderPlayground').then((m) => ({ default: m.ShaderPlayground }))
+);
+const SpriteSheetAnimator = lazy(() =>
+  import('./SpriteSheetAnimator').then((m) => ({ default: m.SpriteSheetAnimator }))
+);
+
+function StageChunkFallback({ label }: { label: string }) {
+  return (
+    <div className="h-[260px] w-full flex flex-col items-center justify-center gap-2 bg-[#07090E] text-zinc-400 font-mono text-[11px]">
+      <Loader2 className="w-4 h-4 motion-safe-only animate-spin text-[var(--ui-accent-soft)]" />
+      <span>Loading {label}…</span>
+    </div>
+  );
+}
 
 interface WorkspaceDirFile {
   name: string;
@@ -151,7 +174,7 @@ const CHECKERBOARD_STYLE: React.CSSProperties = {
   backgroundColor: '#0c1017',
 };
 
-export function ThreadMediaSidebar({
+export const ThreadMediaSidebar = memo(function ThreadMediaSidebar({
   items,
   groups,
   selectedKey,
@@ -168,6 +191,9 @@ export function ThreadMediaSidebar({
   const [panelTab, setPanelTab] = useState<'stage' | 'live' | 'shader' | 'files'>('stage');
   const [autoWatch, setAutoWatch] = useState(true);
   const [justAutoReloaded, setJustAutoReloaded] = useState(false);
+  const [reloadToast, setReloadToast] = useState<string | null>(null);
+  const lastWatchedSizeRef = useRef<number | null>(null);
+  const browseAbortRef = useRef<AbortController | null>(null);
   const [liveUrlInput, setLiveUrlInput] = useState('http://localhost:5173');
   const [liveUrl, setLiveUrl] = useState('http://localhost:5173/');
   const [liveNonce, setLiveNonce] = useState(0);
@@ -276,13 +302,19 @@ export function ThreadMediaSidebar({
   }, []);
 
   const fetchBrowseDir = useCallback(async (dirPath: string) => {
+    browseAbortRef.current?.abort();
+    const controller = new AbortController();
+    browseAbortRef.current = controller;
     setBrowseLoading(true);
     setBrowseError(null);
     try {
-      const resp = await fetch(`/api/hermes/asset-dir?dir=${encodeURIComponent(dirPath)}`);
+      const resp = await fetch(`/api/hermes/asset-dir?dir=${encodeURIComponent(dirPath)}`, {
+        signal: controller.signal,
+      });
       const data = (await resp.json().catch(() => null)) as
         | { ok?: boolean; dir?: string; files?: WorkspaceDirFile[]; error?: string }
         | null;
+      if (controller.signal.aborted) return;
       if (!resp.ok || !data?.ok) {
         setBrowseError(data?.error || 'Could not scan directory');
         setBrowseFiles([]);
@@ -290,13 +322,26 @@ export function ThreadMediaSidebar({
         setResolvedDir(data.dir || dirPath);
         setBrowseFiles(data.files || []);
       }
-    } catch {
+    } catch (err) {
+      if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) return;
       setBrowseError('Failed to connect to local server');
       setBrowseFiles([]);
     } finally {
-      setBrowseLoading(false);
+      if (!controller.signal.aborted) {
+        setBrowseLoading(false);
+      }
     }
   }, []);
+
+  useEffect(() => {
+    return () => {
+      browseAbortRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    resourceMonitorStore.setActiveTab(panelTab);
+  }, [panelTab]);
 
   useEffect(() => {
     if (panelTab === 'files' && !resolvedDir && !browseLoading && !browseError) {
@@ -320,7 +365,7 @@ export function ThreadMediaSidebar({
     setImgDims(null);
   }, [activeItem?.key]);
 
-  // Real-time SSE file watcher for local game assets (auto-reloads on disk save)
+  // Real-time SSE file watcher for local game assets (auto-reloads on disk save with delta toast)
   useEffect(() => {
     if (
       !autoWatch ||
@@ -329,26 +374,60 @@ export function ThreadMediaSidebar({
       !activeItem.rawSource ||
       typeof EventSource === 'undefined'
     ) {
+      resourceMonitorStore.reportUiTab('stage', { openSseCount: 0 });
       return;
     }
+    lastWatchedSizeRef.current = typeof activeItem.sizeBytes === 'number' ? activeItem.sizeBytes : null;
     const es = new EventSource(
       `/api/hermes/watch-asset?path=${encodeURIComponent(activeItem.rawSource)}`
     );
+    resourceMonitorStore.reportUiTab('stage', { openSseCount: 1 });
     let flashTimer: number | null = null;
-    const onChanged = () => {
-      setFailedKeys({});
-      setReloadNonce((n) => n + 1);
-      setJustAutoReloaded(true);
-      if (flashTimer) window.clearTimeout(flashTimer);
-      flashTimer = window.setTimeout(() => setJustAutoReloaded(false), 1800);
+    let debounceTimer: number | null = null;
+    const watchedFilename = activeItem.filename;
+
+    const onChanged = (ev: MessageEvent) => {
+      let nextSize: number | null = null;
+      try {
+        const parsed = JSON.parse(String(ev.data || '{}')) as { size?: number };
+        if (typeof parsed.size === 'number' && Number.isFinite(parsed.size)) {
+          nextSize = parsed.size;
+        }
+      } catch {
+        // ignore malformed payload
+      }
+      if (debounceTimer) window.clearTimeout(debounceTimer);
+      debounceTimer = window.setTimeout(() => {
+        let deltaSuffix = '';
+        if (nextSize !== null && lastWatchedSizeRef.current !== null && lastWatchedSizeRef.current > 0) {
+          const pctDelta = Math.round(((nextSize - lastWatchedSizeRef.current) / lastWatchedSizeRef.current) * 100);
+          if (pctDelta !== 0) {
+            deltaSuffix = ` · ${pctDelta > 0 ? '+' : ''}${pctDelta}% size`;
+          }
+        }
+        if (nextSize !== null) {
+          lastWatchedSizeRef.current = nextSize;
+        }
+        setFailedKeys({});
+        setReloadNonce((n) => n + 1);
+        setJustAutoReloaded(true);
+        setReloadToast(`Reloaded ${watchedFilename}${deltaSuffix}`);
+        if (flashTimer) window.clearTimeout(flashTimer);
+        flashTimer = window.setTimeout(() => {
+          setJustAutoReloaded(false);
+          setReloadToast(null);
+        }, 2800);
+      }, 160);
     };
-    es.addEventListener('changed', onChanged);
+    es.addEventListener('changed', onChanged as EventListener);
     return () => {
-      es.removeEventListener('changed', onChanged);
+      es.removeEventListener('changed', onChanged as EventListener);
       es.close();
+      resourceMonitorStore.reportUiTab('stage', { openSseCount: 0 });
+      if (debounceTimer) window.clearTimeout(debounceTimer);
       if (flashTimer) window.clearTimeout(flashTimer);
     };
-  }, [autoWatch, panelTab, activeItem?.isLocalFile, activeItem?.rawSource]);
+  }, [autoWatch, panelTab, activeItem?.isLocalFile, activeItem?.rawSource, activeItem?.filename, activeItem?.sizeBytes]);
 
   const activeSrc =
     activeItem && activeItem.src
@@ -797,6 +876,7 @@ export function ThreadMediaSidebar({
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
+            <UiTabResourcePill tabId={panelTab} />
             <button
               type="button"
               onClick={() => localFileInputRef.current?.click()}
@@ -838,6 +918,24 @@ export function ThreadMediaSidebar({
             </button>
           </div>
         </div>
+
+        {reloadToast && (
+          <div
+            role="status"
+            data-testid="stage-reload-toast"
+            className="mx-3 mt-2 px-2.5 py-1 rounded-lg border border-emerald-400/35 bg-emerald-500/12 font-mono text-[10px] text-emerald-200 flex items-center justify-between gap-2 shrink-0"
+          >
+            <span className="truncate">{reloadToast}</span>
+            <button
+              type="button"
+              onClick={() => setReloadToast(null)}
+              aria-label="Dismiss reload notice"
+              className="text-emerald-300/70 hover:text-white cursor-pointer"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          </div>
+        )}
 
         {/* ===================== LIVE DEV SERVER PREVIEW TAB ===================== */}
         {panelTab === 'live' && (
@@ -974,7 +1072,11 @@ export function ThreadMediaSidebar({
 
         {/* ===================== GLSL SHADER PLAYGROUND TAB ===================== */}
         {panelTab === 'shader' && (
-          <ShaderPlayground externalShader={externalShader} onSendSnapshotToChat={onSendSnapshotToChat} onPrefillPrompt={onPrefillPrompt} />
+          <StageErrorBoundary label="GLSL Shader Lab">
+            <Suspense fallback={<StageChunkFallback label="GLSL Shader Lab" />}>
+              <ShaderPlayground externalShader={externalShader} onSendSnapshotToChat={onSendSnapshotToChat} onPrefillPrompt={onPrefillPrompt} />
+            </Suspense>
+          </StageErrorBoundary>
         )}
 
         {/* ===================== WORKSPACE FILES BROWSER TAB ===================== */}
@@ -1502,7 +1604,7 @@ export function ThreadMediaSidebar({
                   {compareMode &&
                   compareBeforeItem &&
                   (activeItem.kind === 'image' || activeItem.kind === '3d') ? (
-                    <AssetCompareView
+                    <StageErrorBoundary label="Asset Compare"><Suspense fallback={<StageChunkFallback label="Compare View" />}><AssetCompareView
                       afterItem={activeItem}
                       beforeItem={compareBeforeItem}
                       candidates={sameKindCandidates}
@@ -1522,18 +1624,20 @@ export function ThreadMediaSidebar({
                         setCompareBeforeKey(prevActiveKey);
                       }}
                       onSendSnapshotToChat={onSendSnapshotToChat}
-                    />
+                    /></Suspense></StageErrorBoundary>
                   ) : spriteMode && activeItem.kind === 'image' ? (
-                    <SpriteSheetAnimator
+                    <StageErrorBoundary label="Sprite Animator"><Suspense fallback={<StageChunkFallback label="Sprite Animator" />}><SpriteSheetAnimator
                       src={activeSrc}
                       filename={activeItem.filename}
                       pixelated={pixelated}
                       checkerboardStyle={checkerboard ? CHECKERBOARD_STYLE : undefined}
                       onSendSnapshotToChat={onSendSnapshotToChat}
-                    />
+                    /></Suspense></StageErrorBoundary>
                   ) : (
                     <>
                   {activeItem.kind === '3d' && (
+<StageErrorBoundary label="3D Model Viewer"><Suspense fallback={<StageChunkFallback label="3D WebGL2 Engine" />}>
+<StageErrorBoundary label="3D Model Viewer"><Suspense fallback={<StageChunkFallback label="3D WebGL2 Engine" />}>
                     <GameModelViewer
                       src={activeSrc}
                       rawSource={activeItem.rawSource}
@@ -1544,6 +1648,8 @@ export function ThreadMediaSidebar({
                       onSendSnapshotToChat={onSendSnapshotToChat}
                       onPrefillPrompt={onPrefillPrompt}
                     />
+</Suspense></StageErrorBoundary>
+</Suspense></StageErrorBoundary>
                   )}
 
                   {activeItem.kind === 'image' && (
@@ -1708,7 +1814,7 @@ export function ThreadMediaSidebar({
                   )}
 
                   {activeItem.kind === 'audio' && (
-                    <AudioWaveformPlayer
+                    <StageErrorBoundary label="Audio Player"><Suspense fallback={<StageChunkFallback label="Audio Waveform" />}><AudioWaveformPlayer
                       src={activeSrc}
                       filename={activeItem.filename}
                       reloadNonce={reloadNonce}
@@ -1716,7 +1822,7 @@ export function ThreadMediaSidebar({
                       rate={mediaRate}
                       onToggleLoop={() => setMediaLoop((l) => !l)}
                       onChangeRate={setMediaRate}
-                    />
+                    /></Suspense></StageErrorBoundary>
                   )}
 
                   {activeItem.kind === 'video' && (
@@ -2190,4 +2296,4 @@ export function ThreadMediaSidebar({
       )}
     </>
   );
-}
+});
